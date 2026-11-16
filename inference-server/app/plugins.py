@@ -39,7 +39,7 @@ def sha256_of(content: bytes) -> str:
 #      把新版顶掉）。
 #   3. 部署/运维改服务端代码请走 git pull + restart（见 deploy-nodes.sh
 #      纪律声明），不走插件通道。
-_UPLOAD_NAME_RE = _re.compile(r"^[A-Za-z][A-Za-z0-9_]*_[0-9a-f]{12}\.py$")
+_UPLOAD_NAME_RE = _re.compile(r"^([A-Za-z][A-Za-z0-9_]*)_[0-9a-f]{12}\.py$")
 _VERSION_RE = _re.compile(r'^OP_VERSION\s*=\s*"([0-9a-f]{12})"')
 
 
