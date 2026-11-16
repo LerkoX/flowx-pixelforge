@@ -264,6 +264,9 @@
       <div class="chart"><div class="ct"><span>推理进程 RSS</span><span class="cur" id="c-rss"></span></div>
         <canvas id="ch-rss"></canvas>
         <div class="legend"><span><i style="background:var(--blue)"></i>RSS MB（offload 权重宿主）</span></div></div>
+      <div class="chart"><div class="ct"><span>磁盘占用</span><span class="cur" id="c-disk"></span></div>
+        <canvas id="ch-disk"></canvas>
+        <div class="legend"><span><i style="background:var(--green)"></i>磁盘已用 %（模型盘，写满会崩）</span></div></div>
     </div>
   </div>
 
@@ -477,6 +480,10 @@ function renderCharts() {
 
   drawChart("ch-rss", f, [{key: "proc_rss_mb", color: "#58a6ff"}], {fmtY: v => fmtMB(v)});
   $("c-rss").textContent = lf && lf.proc_rss_mb != null ? fmtMB(lf.proc_rss_mb) : "";
+
+  drawChart("ch-disk", f, [{key: "disk_pct", color: "#3fb950"}], {ymax: 100});
+  $("c-disk").textContent = lf && lf.disk_pct != null ?
+    `${lf.disk_pct}%（余 ${fmtMB(lf.disk_free_mb)}）` : "";
 }
 
 // ---------- 显存分账（顶部堆叠条 + 图例 + 明细） ----------
@@ -577,7 +584,8 @@ function renderSysRes() {
   const ramPct = lf && lf.ram_pct != null ? lf.ram_pct : 0;
   $("ram-used").style.width = ramPct + "%";
   $("ram-lbl").textContent = lf && lf.ram_used_mb != null ?
-    `已用 ${fmtMB(lf.ram_used_mb)} / 共 ${fmtMB(lf.ram_total_mb)}（${lf.ram_pct}%）` : "—";
+    `已用 ${fmtMB(lf.ram_used_mb)} / 共 ${fmtMB(lf.ram_total_mb)}（${lf.ram_pct}%）`
+    : (lf ? "RAM 字段缺失（sys_probe 不可用）" : "历史帧采集中…（约 10s）");
   const swapPct = lf && lf.swap_pct != null ? lf.swap_pct : 0;
   $("swap-used").style.width = swapPct + "%";
   $("swap-lbl").textContent = lf && lf.swap_used_mb != null ?
@@ -1012,14 +1020,17 @@ async function poll() {
     showErr("");
     setLamp(h.status === "ok" ? "ok" : "degraded",
       (h.status === "ok" ? "正常" : "退化") + "｜" + new Date().toLocaleTimeString());
-    renderGpu(h, g);
-    renderSysRes();
-    renderModels(h, l ? l.leases : []);
-    renderLeases(l);
-    lastJobsPayload = j;
-    renderJobs(j);
-    renderOom(h);
-    renderSys(h);
+    // 各面板独立容错：单面板渲染异常（字段缺失等）不得拖死其他面板
+    // （2026-11-14 用户反馈 RAM 条不显示，根因即某 render 抛错中断后续）
+    for (const fn of [
+      () => renderGpu(h, g),
+      () => renderSysRes(),
+      () => renderModels(h, l ? l.leases : []),
+      () => renderLeases(l),
+      () => { lastJobsPayload = j; renderJobs(j); },
+      () => renderOom(h),
+      () => renderSys(h),
+    ]) { try { fn(); } catch (e) { console.warn("panel render failed:", e); } }
     // 历史低频拉取（每 5 次轮询一次，10s）
     if (++histTimer >= HIST_EVERY) { histTimer = 0; pollHistory(); }
   } catch (e) {

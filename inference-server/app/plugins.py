@@ -19,6 +19,7 @@ import ast
 import hashlib
 import importlib.util
 import os
+import re as _re
 import sys
 
 MAX_PLUGIN_BYTES = 512 * 1024
@@ -26,6 +27,30 @@ MAX_PLUGIN_BYTES = 512 * 1024
 
 def sha256_of(content: bytes) -> str:
     return hashlib.sha256(content).hexdigest()
+
+
+
+# ================= 上传通道守卫（2026-11-16 用户纪律） =================
+# 只允许**节点运行时自注册**这条通道上传插件：
+#   1. 文件名必须带版本戳：<family>_<12位hex>.py（节点 ensure_plugin 的
+#      内容寻址命名）。裸名（如 wan.py）一律拒绝——ssh 直传/手工拷贝
+#      制造的无戳文件正是"同名族两份文件按字典序互相覆盖"事故的源头。
+#   2. 版本守卫：同族已有**更新**的版本戳时拒绝旧版注册（防旧节点包
+#      把新版顶掉）。
+#   3. 部署/运维改服务端代码请走 git pull + restart（见 deploy-nodes.sh
+#      纪律声明），不走插件通道。
+_UPLOAD_NAME_RE = _re.compile(r"^[A-Za-z][A-Za-z0-9_]*_[0-9a-f]{12}\.py$")
+_VERSION_RE = _re.compile(r'^OP_VERSION\s*=\s*"([0-9a-f]{12})"')
+
+
+def _family_of(filename: str):
+    m = _UPLOAD_NAME_RE.match(filename)
+    return (m.group(1) if m else None)
+
+
+def _parse_op_version(content: bytes):
+    m = _VERSION_RE.search(content.decode("utf-8", errors="ignore"))
+    return m.group(1) if m else None
 
 
 def check_plugin_source(filename: str, content: bytes):
@@ -234,8 +259,38 @@ def scan_plugins(plugins_dir: str, registry, reserved=(),
     owners = {}  # op -> 首个声明文件（仅用于日志）
     if not os.path.isdir(plugins_dir):
         return loaded
+    # ---------- 加固 ①：同族按版本戳去重（2026-11-16 雪花事故） ----------
+    # 事故：plugins.d 残留 <family>.py 与 <family>_<旧hash>.py 时，按文件名排序
+    # 依次加载 → **后加载者覆盖先加载者** → 实际生效的可能是最旧的实现，而且
+    # 只在日志里打一行 ERROR，跑出来的视频是废的却没人注意。
+    # 对策：同一族只保留版本戳最大（字典序最大 ≈ 最新内容 hash）的文件加载，
+    # 其余跳过并明确告警。family 判定：<name>_<12位hex>.py 或 <name>.py。
+    import re as _re
+    _fam_re = _re.compile(r"^(?P<fam>[A-Za-z0-9]+?)(?:_(?P<ver>[0-9a-f]{12}))?\.py$")
+    _fam_files = {}
+    for _fn in os.listdir(plugins_dir):
+        if not _fn.endswith(".py") or _fn.startswith("_"):
+            continue
+        _m = _fam_re.match(_fn)
+        if _m:
+            _fam_files.setdefault(_m.group("fam"), []).append(
+                (_m.group("ver") or "", _fn))
+    _skip = set()
+    for _fam, _items in _fam_files.items():
+        if len(_items) < 2:
+            continue
+        _items.sort()
+        _keep = _items[-1][1]
+        for _ver, _fn in _items[:-1]:
+            _skip.add(_fn)
+        print(f"[plugins] 同族去重：{_fam} 保留 {_keep}，跳过 "
+              f"{[f for _, f in _items[:-1]]}（旧副本，若需回退请手工删除新件）",
+              flush=True)
+
     for fn in sorted(os.listdir(plugins_dir)):
         if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        if fn in _skip:
             continue
         path = os.path.join(plugins_dir, fn)
         try:

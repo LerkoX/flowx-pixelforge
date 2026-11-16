@@ -167,6 +167,29 @@ def upload_plugin(p: PluginUpload):
     content = p.content.encode("utf-8")
     if plugins.sha256_of(content) != p.sha256:
         raise HTTPException(status_code=400, detail="sha256 mismatch")
+    # ---------- 上传通道守卫（2026-11-16 用户纪律）----------
+    # 只接受节点自注册：文件名必须带版本戳（<family>_<hash12>.py）。
+    # 裸名文件（wan.py 等）= ssh 直传/手工拷贝，一律 403。
+    _fam = plugins._family_of(p.filename)
+    if _fam is None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"上传被拒：'{p.filename}' 不带版本戳。插件只能由节点"
+                   f"运行时自注册（ensure_plugin 内容寻址命名）。部署请走"
+                   f" deploy-nodes.sh；改服务端代码请走 git pull + restart。")
+    # 版本守卫：同族已有更新的版本戳时拒绝旧版（防旧节点包顶掉新版）
+    _ver = plugins._parse_op_version(content)
+    if _ver:
+        for _f in os.listdir(PLUGINS_DIR):
+            if not _f.endswith(".py") or not _f.startswith(_fam + "_"):
+                continue
+            _m = _re.match(rf"{_fam}_([0-9a-f]{{12}})\.py$", _f)
+            if _m and _m.group(1) > _ver:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"版本守卫：{_fam} 已有更新的插件 {_m.group(1)}"
+                           f"（本次 {_ver}）。旧版本不允许覆盖新版——请对"
+                           f"所有 {_fam} 族节点重新 node import 后重试。")
     err = plugins.check_plugin_source(p.filename, content)
     if err:
         raise HTTPException(status_code=400, detail=err)
