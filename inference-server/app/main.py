@@ -199,7 +199,11 @@ def upload_plugin(p: PluginUpload):
     if os.path.isfile(path):
         with open(path, "rb") as f:
             backup = f.read()
-    tmp = path + ".tmp"
+    # tmp 名必须按请求唯一（2026-11-20 并发竞态修复）：同族多个节点并发
+    # ensure_plugin 会上传同名文件，旧实现 tmp 名固定为 path+".tmp"，
+    # 请求 A 刚写完 tmp、请求 B 的 os.replace 已把它搬走 → A 的 replace
+    # 报 FileNotFoundError（500），节点侧 unknown op 连锁失败。
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
     with open(tmp, "wb") as f:
         f.write(content)
     os.replace(tmp, path)
