@@ -158,8 +158,19 @@ class PluginUpload(BaseModel):
     force: bool = False  # 显式接管跨文件重名算子（默认拒绝 409）
 
 
+# 上传互斥锁（2026-11-20 并发修复）：同族多节点并发 ensure_plugin 时，
+# load_plugin 的「实例属性遮蔽 registry.register + del 恢复」非线程安全——
+# 请求 A 摘除后请求 B 的 del 报 AttributeError（500），算子注册丢失。
+_UPLOAD_LOCK = threading.Lock()
+
+
 @app.post("/admin/plugins", dependencies=[Depends(admin_auth)])
 def upload_plugin(p: PluginUpload):
+    with _UPLOAD_LOCK:
+        return _upload_plugin_locked(p)
+
+
+def _upload_plugin_locked(p: PluginUpload):
     """上传插件（节点自注册通道）：hash 校验 → 语法检查 → 原子落盘 → 热加载。
     加载失败回滚文件；同文件重传为幂等更新；
     跨文件重名/遮蔽核心算子默认 409（全量回滚），force=true 显式接管
