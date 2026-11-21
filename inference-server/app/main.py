@@ -194,7 +194,7 @@ def _upload_plugin_locked(p: PluginUpload):
         for _f in os.listdir(PLUGINS_DIR):
             if not _f.endswith(".py") or not _f.startswith(_fam + "_"):
                 continue
-            _m = _re.match(rf"{_fam}_([0-9a-f]{{12}})\.py$", _f)
+            _m = re.match(rf"{_fam}_([0-9a-f]{{12}})\.py$", _f)
             if _m and _m.group(1) > _ver:
                 raise HTTPException(
                     status_code=409,
