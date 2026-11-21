@@ -597,6 +597,15 @@ def model_unload(models, target="", keep=None):
     for t in keep:
         kept_keys.update(models.find_keys(t))
     done, skipped = models.unload_detail(target, keep=keep)
+    # **malloc_trim 归还 OS（2026-11-21）**：大模型对象删除后 glibc
+    # 不把堆还给内核（碎片保留），实测 KontextEdit 段释放 24GB bf16
+    # 后 RSS 只降一半 → 后续 Wan 装配（33GB+）顶爆 64GB，OOM killer
+    # 静默杀 uvicorn（exec 1922/1925 教训）。trim 强制归还。
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except Exception:  # noqa: BLE001
+        pass
     resident = models.resident()
     out = {"unloaded": ",".join(done) if done else "(none)",
            "resident": ",".join(resident) if resident else "(empty)"}
