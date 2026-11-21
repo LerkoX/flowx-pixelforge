@@ -596,23 +596,6 @@ def model_unload(models, target="", keep=None):
     kept_keys = set()
     for t in keep:
         kept_keys.update(models.find_keys(t))
-    # **mmgp pinned RAM 释放（2026-11-21）**：flux.kontext_edit 用 mmgp
-    # profile 接管 transformer/vae 后，权重被复制进 ~12GB 锁页内存，
-    # 由 mmgp 全局 manager 持有——model_manager unload 删对象引用也
-    # 释放不掉（exec 1922：UnloadFlux 后 Wan 装配期内存爆，OOM killer
-    # 静默杀 uvicorn，job 404）。卸载时同步 release mmgp。
-    try:
-        import mmgp.offload as _mmo
-        _mgr = getattr(_mmo, "last_offload_obj", None)
-        if _mgr is not None:
-            _mgr.release()
-            print("[model-unload] mmgp manager released（pinned RAM 归还）",
-                  flush=True)
-    except ImportError:
-        pass
-    except Exception as _e:  # noqa: BLE001
-        print(f"[model-unload] WARN: mmgp release 失败（忽略）：{_e}",
-              flush=True)
     done, skipped = models.unload_detail(target, keep=keep)
     resident = models.resident()
     out = {"unloaded": ",".join(done) if done else "(none)",
