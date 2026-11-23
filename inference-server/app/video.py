@@ -76,9 +76,30 @@ def _mux_audio(video_path, wav_path, out_path):
     import imageio_ffmpeg  # 延迟导入（与 imageio 同生命周期）
 
     exe = imageio_ffmpeg.get_ffmpeg_exe()
-    cmd = [exe, "-y", "-i", video_path, "-i", wav_path,
-           "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
-           "-shortest", out_path]
+    # ⚠️ 弃用 -shortest（2026-11-23 丢帧根因）：当音频略短于视频
+    # （AAC 编码延迟，如 5.856s vs 5.875s）时，-shortest 会把 copy 的
+    # 视频流截到比两条输入都短（141 帧 → 137 帧，imageio 自带
+    # ffmpeg n9.0.2 实测复现；本地 9.1 不复现，版本相关行为）。
+    # 正解：apad+atrim 把音频精确补/裁到视频时长，视频流完整保留。
+    vdur = 0.0
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v:0",
+         "-show_entries", "format=duration", "-of", "csv=p=0",
+         video_path],
+        capture_output=True, text=True, timeout=60)
+    if probe.returncode == 0 and probe.stdout.strip():
+        try:
+            vdur = float(probe.stdout.strip())
+        except ValueError:
+            vdur = 0.0
+    if vdur > 0:
+        cmd = [exe, "-y", "-i", video_path, "-i", wav_path,
+               "-c:v", "copy", "-af", f"apad,atrim=0:{vdur:.6f}",
+               "-c:a", "aac", "-b:a", "256k", out_path]
+    else:  # 探测不到时长才退回旧行为
+        cmd = [exe, "-y", "-i", video_path, "-i", wav_path,
+               "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
+               "-shortest", out_path]
     proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg mux 失败（{proc.returncode}）："
