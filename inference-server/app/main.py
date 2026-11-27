@@ -41,6 +41,8 @@ from . import model_manager as _mm
 from .jobs import JobManager
 from .model_manager import OFFLOAD_MODE, QUANTIZATION, ModelManager
 from .object_store import ObjectStore
+from .object_cache import from_env as _disk_cache_from_env
+from .checkpoints import from_env as _checkpoints_from_env, CheckpointError
 from .registry import Registry
 
 TOKEN = os.environ.get("INFERENCE_TOKEN", "")
@@ -84,7 +86,11 @@ store = ObjectStore(ttl_seconds=int(os.environ.get("OBJECT_TTL_SECONDS", "3600")
                     # 300s：配合 _auto_reclaim 后台线程，执行结束后 ~5 分钟即归还显存。
                     # 太短会削掉"续跑窗口"（execution continue 依赖 success 节点的输出对象）。
                     orphan_ttl_seconds=int(os.environ.get(
-                        "OBJECT_TTL_ORPHAN_SECONDS", "300")))
+                        "OBJECT_TTL_ORPHAN_SECONDS", "300")),
+                    # P0 磁盘缓存（默认关）：重启后对象可回载，见 object_cache.py
+                    disk_cache=_disk_cache_from_env(VIDEO_DIR))
+# P1 显式存档：checkpoint-save/restore 节点与 /checkpoints API
+checkpoints = _checkpoints_from_env(store, store.disk_cache, VIDEO_DIR)
 # 模型淘汰联动：LRU 顶掉的管道仍被对象仓库的 model/clip/vae 视图钉住，
 # 必须在 evict 时按对象身份断开引用（先断引用后 GC，见 ModelManager._evict_if_needed）
 models.on_evict = lambda pipe: store.discard_where(lambda d: d is pipe)
@@ -748,6 +754,77 @@ def model_unload(req: UnloadReq | None = None,
         return ops.model_unload(models, target, keep=keep)
     finally:
         lease.unbind()
+
+
+# ---------- P0 磁盘缓存开关（默认关） ----------
+
+class DiskCacheReq(BaseModel):
+    enabled: bool | None = None
+    max_gb: int | None = None
+
+
+@app.get("/objects/disk-cache", dependencies=[Depends(auth)])
+def disk_cache_status():
+    return store.disk_cache.stats()
+
+
+@app.post("/objects/disk-cache", dependencies=[Depends(auth)])
+def disk_cache_set(req: DiskCacheReq):
+    """磁盘缓存热开关（默认关）：开=put 写穿 + get 磁盘回载；关=纯内存旧语义。
+    开启不回填存量内存对象（只影响之后的新 put）。max_gb 调配额。"""
+    if req.enabled is not None:
+        store.disk_cache.enabled = req.enabled
+    if req.max_gb is not None and req.max_gb > 0:
+        store.disk_cache.max_bytes = req.max_gb << 30
+    print(f"[disk-cache] enabled={store.disk_cache.enabled} "
+          f"max={store.disk_cache.max_bytes >> 30}GB", flush=True)
+    return store.disk_cache.stats()
+
+
+# ---------- P1 显式存档 ----------
+
+class CheckpointSaveReq(BaseModel):
+    name: str
+    object_id: str
+    note: str = ""
+    overwrite: bool = False
+
+
+@app.post("/checkpoints", dependencies=[Depends(auth)])
+def checkpoint_save(req: CheckpointSaveReq):
+    try:
+        return checkpoints.save(req.name, req.object_id, req.note, req.overwrite)
+    except CheckpointError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/checkpoints", dependencies=[Depends(auth)])
+def checkpoint_list():
+    return {"checkpoints": checkpoints.list()}
+
+
+@app.get("/checkpoints/{name}", dependencies=[Depends(auth)])
+def checkpoint_get(name: str):
+    try:
+        return checkpoints.get(name)
+    except CheckpointError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/checkpoints/{name}/materialize", dependencies=[Depends(auth)])
+def checkpoint_materialize(name: str):
+    """从存档创建新的活对象（下游节点零感知，免疫对象仓库重启清空）。"""
+    try:
+        return checkpoints.materialize(name)
+    except CheckpointError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.delete("/checkpoints/{name}", dependencies=[Depends(auth)])
+def checkpoint_delete(name: str):
+    if not checkpoints.delete(name):
+        raise HTTPException(status_code=404, detail=f"checkpoint '{name}' not found")
+    return {"deleted": name}
 
 
 @app.post("/gc", dependencies=[Depends(auth)])

@@ -20,7 +20,7 @@ from . import video
 class ObjectStore:
     def __init__(self, ttl_seconds: int = 3600, video_dir: str | None = None,
                  video_encoder=None, lease_alive=None,
-                 orphan_ttl_seconds: int | None = None):
+                 orphan_ttl_seconds: int | None = None, disk_cache=None):
         self._items = {}
         self._lock = threading.Lock()
         self._ttl = ttl_seconds
@@ -32,6 +32,8 @@ class ObjectStore:
         # （LeaseBook.is_active）；**未注入时本机制关闭**，保持既有语义（单测/脚本）。
         self.lease_alive = lease_alive
         self.orphan_ttl_seconds = orphan_ttl_seconds
+        # 磁盘缓存层（P0，默认关）：put 写穿 + get 回载，见 object_cache.py
+        self.disk_cache = disk_cache
 
     def put(self, kind: str, data, meta: dict | None = None) -> str:
         self._sweep()
@@ -61,6 +63,15 @@ class ObjectStore:
                 # 不带 X-FlowX-Lease 的调用方（脚本/验收）为 None ⇒ 旧语义不变。
                 "lease": _lease.current(),
             }
+        if self.disk_cache is not None:
+            m = dict(self._items[oid]["meta"])
+            if kind == "VIDEO" and isinstance(data, dict):
+                m = {**m, "fps": data.get("fps"),
+                     "num_frames": data.get("num_frames")}
+            try:
+                self.disk_cache.write(oid, kind, data, m)
+            except Exception as e:  # noqa: BLE001 - 缓存失败绝不影响 put
+                print(f"[disk-cache] 写穿失败 {oid[:8]}: {e}", flush=True)
         return oid
 
     @staticmethod
@@ -86,9 +97,34 @@ class ObjectStore:
         with self._lock:
             item = self._items.get(oid)
         if item is None:
-            raise KeyError(f"object '{oid}' not found (expired or never created)")
+            item = self._rehydrate(oid)  # 磁盘缓存回载（未启用/未命中返回 None）
+        if item is None:
+            hint = ""
+            if self.disk_cache is not None:
+                info = self.disk_cache.info(oid)
+                if info is not None:
+                    hint = (f"；磁盘缓存有记录（kind={info.get('kind')} "
+                            f"producer={info.get('meta', {}).get('producer_op', '?')}）"
+                            f"但回载失败")
+            raise KeyError(
+                f"object '{oid}' not found (expired or never created){hint}")
         if kind is not None and item["kind"] != kind:
             raise TypeError(f"object '{oid}' is {item['kind']}, expected {kind}")
+        return item
+
+    def _rehydrate(self, oid: str):
+        """磁盘缓存回载：命中则重新入册（created 刷新）并返回条目。"""
+        if self.disk_cache is None:
+            return None
+        rec = self.disk_cache.read(oid)
+        if rec is None:
+            return None
+        item = {"kind": rec["kind"], "data": rec["data"], "meta": rec["meta"],
+                "created": time.time(), "lease": None}
+        with self._lock:
+            self._items[oid] = item
+        print(f"[disk-cache] 回载 {rec['kind']} {oid[:8]}"
+              f"（producer={rec['meta'].get('producer_op', '?')}）", flush=True)
         return item
 
     def contains(self, oid: str) -> bool:

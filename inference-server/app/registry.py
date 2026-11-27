@@ -130,7 +130,9 @@ def outputs_to_store(store, op: Op, out: dict):
             raise ValueError(f"op '{op.name}' did not return output '{port}'")
         v = out[port]
         if typ in OBJ_TYPES:
-            oid = store.put(typ, v)
+            # producer_op 配方（P2）：对象 404 时的可操作提示（哪个算子产的，
+            # 重置对应 loader 节点即可重建），也是存档/磁盘缓存的溯源元数据
+            oid = store.put(typ, v, meta={"producer_op": op.name})
             meta[port] = {"id": oid, "type": typ}
         else:
             meta[port] = {"value": v, "type": typ}
