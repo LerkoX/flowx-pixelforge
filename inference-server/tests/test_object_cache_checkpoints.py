@@ -472,7 +472,7 @@ class TestCheckpointGaps:
     def test_save_unpersistable_kind(self, tmp_path):
         store, _, ck = _ckpt_env(tmp_path)
         oid = store.put("MODEL", object())
-        with pytest.raises(CheckpointError, match="序列化失败"):
+        with pytest.raises(CheckpointError, match="不支持的类型"):
             ck.save("m", oid)
 
     def test_save_encode_none(self, tmp_path):

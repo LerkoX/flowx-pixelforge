@@ -23,7 +23,7 @@ import shutil
 import threading
 import time
 
-from .object_cache import _link_or_copy
+from .object_cache import _link_or_copy, _PERSIST_KINDS
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.\-]{1,80}$")
 
@@ -59,6 +59,10 @@ class CheckpointStore:
         except (KeyError, TypeError) as e:
             raise CheckpointError(f"存档源对象不可用: {e}")
         kind, data, meta = item["kind"], item["data"], item.get("meta") or {}
+        if kind not in _PERSIST_KINDS:
+            raise CheckpointError(
+                f"存档不支持的类型 {kind}（仅 {sorted(_PERSIST_KINDS)}）；"
+                f"MODEL 类组件请用 ResetFromNode 重置 loader 节点重建")
 
         dest = os.path.join(self.dir, name)
         with self._lock:
