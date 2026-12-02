@@ -1,5 +1,7 @@
 # flowx-pixelforge（推理服务）
 
+[![License](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+
 FlowX Studio 上的 ComfyUI 风格文生图/图生图/视频方案：真实推理（diffusers）+ 常驻推理服务。
 
 > **仓库边界（2026-11 拆分）**：节点包（原 `nodes/`，127 个）已迁到独立仓库
@@ -130,3 +132,11 @@ vae.*/lora.apply/controlnet.*/embedding.load/motion.load）、`sd3.*`、`flux.*`
 - 多模型：服务端已内置 LRU 常驻缓存，sd.checkpoint.load 换 ckpt 名即可
 - 多机器：在节点前加一层按 model 名路由的反向代理，节点零改动
 - 新增能力：节点包加 `server_op.py` 自注册（参考节点仓的 `detail-refine/`），不动服务端
+
+## Contributing
+
+欢迎提交 Pull Request。首次贡献请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（含 CLA 签署说明）。
+
+## License
+
+本项目以 [GPL-3.0-or-later](LICENSE) 协议开源，商业许可见 [COMMERCIAL.md](COMMERCIAL.md)。
