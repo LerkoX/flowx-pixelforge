@@ -6,7 +6,13 @@ VIDEO 大对象例外：put 时即编码 mp4 落盘（video_dir），仓库内�
 VIDEO 预编码直通：data 已是 mp4（带 "path" 且无 "frames"）时不重新编码，
 只把文件拷进 video_dir（纳入同一 TTL 清理）——load-video 的原片入仓走这条路，
 避免「解码→h264 重编码→再解码」的代际损失（见 video.load 算子）。
+
+墓碑记录（2026-12-05）：对象被淘汰时在 _tombstones 留一份轻量档案
+（kind/producer_op/淘汰原因/时间），get 未命中时据此给出「一眼看懂」的
+报错——区分 MODEL 组件过期（不持久化，需重置 loader 重建）、媒体对象被清理
+（磁盘缓存可回载或需重跑产出节点）、以及从未存在过三类情形。
 """
+import collections
 import os
 import shutil
 import threading
@@ -34,6 +40,9 @@ class ObjectStore:
         self.orphan_ttl_seconds = orphan_ttl_seconds
         # 磁盘缓存层（P0，默认关）：put 写穿 + get 回载，见 object_cache.py
         self.disk_cache = disk_cache
+        # 墓碑记录：被淘汰对象的轻量档案（kind/producer/原因/时间），
+        # 供 get 未命中时给出可读报错；bounded，200 条足够覆盖一次开机周期。
+        self._tombstones = collections.deque(maxlen=200)
 
     def put(self, kind: str, data, meta: dict | None = None) -> str:
         self._sweep()
@@ -99,18 +108,55 @@ class ObjectStore:
         if item is None:
             item = self._rehydrate(oid)  # 磁盘缓存回载（未启用/未命中返回 None）
         if item is None:
-            hint = ""
-            if self.disk_cache is not None:
-                info = self.disk_cache.info(oid)
-                if info is not None:
-                    hint = (f"；磁盘缓存有记录（kind={info.get('kind')} "
-                            f"producer={info.get('meta', {}).get('producer_op', '?')}）"
-                            f"但回载失败")
-            raise KeyError(
-                f"object '{oid}' not found (expired or never created){hint}")
+            raise KeyError(self._miss_error(oid))
         if kind is not None and item["kind"] != kind:
             raise TypeError(f"object '{oid}' is {item['kind']}, expected {kind}")
         return item
+
+    # 不持久化的组件类 kind（与 object_cache._PERSIST_KINDS 互补）：
+    # 这些对象本体是盘上权重的物化，重启/淘汰即失效，报错时给重建指引。
+    _MODEL_KINDS = {"MODEL", "TRANSFORMER", "TEXT_ENCODER", "VAE",
+                    "CLIP_VISION", "PIPE"}
+
+    def _tombstone(self, oid: str):
+        for t in self._tombstones:
+            if t["oid"] == oid:
+                return t
+        return None
+
+    def _record_tombstone(self, oid: str, item: dict, reason: str):
+        self._tombstones.append({
+            "oid": oid,
+            "kind": item.get("kind"),
+            "producer": item.get("meta", {}).get("producer_op", "?"),
+            "reason": reason,
+            "at": time.time(),
+        })
+
+    def _miss_error(self, oid: str) -> str:
+        """对象未命中报错：按墓碑/磁盘记录分三类给出可操作建议。
+        保留 "not found" 字样兼容既有消费方的文本匹配。"""
+        t = self._tombstone(oid)
+        if t is not None:
+            ago = int(time.time() - t["at"])
+            base = (f"object '{oid}' not found：已过期淘汰（kind={t['kind']} "
+                    f"producer={t['producer']}，原因={t['reason']}，{ago} 秒前）")
+            if t["kind"] in self._MODEL_KINDS:
+                return (base + "。MODEL 类组件对象不持久化（本体是盘上权重的物化），"
+                        "补救：flowx-studio execution continue "
+                        "--from <组件 loader 节点> 重建组件后重跑")
+            return (base + "。媒体对象已被清理（磁盘配额或 TTL），"
+                    "补救：重置产出节点重跑（--from <产出节点>）")
+        if self.disk_cache is not None:
+            info = self.disk_cache.info(oid)
+            if info is not None:
+                return (f"object '{oid}' not found：磁盘缓存有记录"
+                        f"（kind={info.get('kind')} "
+                        f"producer={info.get('meta', {}).get('producer_op', '?')}）"
+                        f"但回载失败——检查磁盘缓存目录与配额")
+        return (f"object '{oid}' not found：在本服务从未创建过"
+                f"（无内存/磁盘/墓碑记录），"
+                f"请检查对象 id 来源（是否来自别的实例/已回收的旧执行）")
 
     def _rehydrate(self, oid: str):
         """磁盘缓存回载：命中则重新入册（created 刷新）并返回条目。"""
@@ -211,6 +257,8 @@ class ObjectStore:
                         expired.append(k)
                         dropped_orphans.append(k)
             for k in expired:
+                self._record_tombstone(k, self._items[k],
+                                       "孤儿到期" if k in dropped_orphans else "TTL 到期")
                 self._discard_file(self._items[k])
                 del self._items[k]
         if dropped_orphans:
@@ -226,6 +274,7 @@ class ObjectStore:
         with self._lock:
             victims = [k for k, v in self._items.items() if pred(v.get("data"))]
             for k in victims:
+                self._record_tombstone(k, self._items[k], "模型淘汰联动清理")
                 self._discard_file(self._items[k])
                 del self._items[k]
         return len(victims)
