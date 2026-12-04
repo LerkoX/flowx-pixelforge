@@ -5,7 +5,8 @@
 get 未命中内存时从磁盘回载——跨重启 continue 不再踩死对象。
 
 开关（默认关，用户 2026-11-26 明确要求）：
-- env ``OBJECT_DISK_CACHE=1`` 启动即开（默认 0 = 关，纯内存旧语义）
+- env ``OBJECT_DISK_CACHE=1`` 启动即开；**默认开**（2026-12-03 用户要求改默认；
+  显式 ``OBJECT_DISK_CACHE=0`` 仍可关闭回纯内存旧语义）
 - 运行时 ``POST /objects/disk-cache {"enabled": true}`` 热切换
 - 关闭时行为与历史逐字节一致（零风险）
 
@@ -276,13 +277,15 @@ def _to_cpu(obj):
 
 
 def from_env(video_dir: str | None = None) -> "DiskCache":
-    """按环境变量构造缓存层（默认关闭）。
+    """按环境变量构造缓存层（默认开启）。
 
-    OBJECT_DISK_CACHE=1 开启；OBJECT_CACHE_DIR 自定义目录；
-    OBJECT_CACHE_MAX_GB 配额（默认 20）。
+    OBJECT_DISK_CACHE 显式 ``0``/``false``/``off`` 关闭；缺省或 ``1`` 开启；
+    OBJECT_CACHE_DIR 自定义目录；OBJECT_CACHE_MAX_GB 配额（默认 20）。
     """
+    raw = os.environ.get("OBJECT_DISK_CACHE", "1").strip().lower()
+    enabled = raw not in ("0", "false", "off", "")
     return DiskCache(
         cache_dir=os.environ.get("OBJECT_CACHE_DIR") or _default_cache_dir(video_dir),
         max_bytes=int(os.environ.get("OBJECT_CACHE_MAX_GB", "20")) << 30,
-        enabled=os.environ.get("OBJECT_DISK_CACHE", "0") == "1",
+        enabled=enabled,
     )

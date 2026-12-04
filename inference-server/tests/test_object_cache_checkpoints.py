@@ -43,13 +43,20 @@ class TestDiskCache:
         assert c.read("aa") is None
         assert c.stats()["enabled"] is False
 
-    def test_from_env_default_off(self, tmp_path, monkeypatch):
+    def test_from_env_default_on(self, tmp_path, monkeypatch):
+        """默认开启（2026-12-03 用户要求改默认；显式 0/false/off 关闭）"""
         monkeypatch.delenv("OBJECT_DISK_CACHE", raising=False)
         monkeypatch.setenv("OBJECT_CACHE_DIR", str(tmp_path / "env"))
         from app.object_cache import from_env
         c = from_env()
-        assert c.enabled is False
+        assert c.enabled is True
         assert c.dir == str(tmp_path / "env")
+        monkeypatch.setenv("OBJECT_DISK_CACHE", "0")
+        assert from_env().enabled is False
+        monkeypatch.setenv("OBJECT_DISK_CACHE", "false")
+        assert from_env().enabled is False
+        monkeypatch.setenv("OBJECT_DISK_CACHE", "off")
+        assert from_env().enabled is False
         monkeypatch.setenv("OBJECT_DISK_CACHE", "1")
         assert from_env().enabled is True
 
