@@ -130,6 +130,15 @@ def outputs_to_store(store, op: Op, out: dict):
             raise ValueError(f"op '{op.name}' did not return output '{port}'")
         v = out[port]
         if typ in OBJ_TYPES:
+            # 条件对象输出（如 tela.gen / tela.edit / tela.upscale 同时声明
+            # VIDEO+IMAGE，按产物类型二选一，另一方为 None）：None 表示该端口
+            # 本次无产物，记 id=None 而不是建对象——否则 VIDEO 分支会在
+            # object_store.put 里对 None 取下标崩溃（'NoneType' object is not
+            # subscriptable，0.5.21 真机首测踩坑），IMAGE 分支则会留下一个
+            # data=None 的幽灵对象（预览 /images 500 + 磁盘缓存报错）。
+            if v is None:
+                meta[port] = {"id": None, "type": typ}
+                continue
             # producer_op 配方（P2）：对象 404 时的可操作提示（哪个算子产的，
             # 重置对应 loader 节点即可重建），也是存档/磁盘缓存的溯源元数据
             oid = store.put(typ, v, meta={"producer_op": op.name})
@@ -144,5 +153,8 @@ def meta_to_objects(store, op: Op, meta: dict):
     out = {}
     for port, typ in op.outputs.items():
         m = meta[port]
-        out[port] = store.get(m["id"], typ)["data"] if typ in OBJ_TYPES else m["value"]
+        if typ in OBJ_TYPES:
+            out[port] = None if m.get("id") is None else store.get(m["id"], typ)["data"]
+        else:
+            out[port] = m["value"]
     return out
