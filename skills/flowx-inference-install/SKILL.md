@@ -58,6 +58,7 @@ CUDA 13.x 移除了 Maxwell/Pascal/Volta 支持，因此**两栈并存，分档�
 - 模型目录约定：`/var/lib/flowx-inference/models/`（`MODELS_DIR`）；服务内常挂 `/models` 软链
 - 支持单文件 checkpoint 与 diffusers 目录格式（含 model_index.json 的整个目录拷进 models/）；LoRA 放 `loras/`
 - 检查残留软链健康：`find /models /var/lib/flowx-inference/models -type l | while read l; do readlink "$l" | grep -q "^/model/" && echo "$l"; done`
+- **模型资产盘点（3090 实例，2026-12-12）**：各模型族就绪状态/软链目标/格式类型/缺失重建清单见 [models-inventory.md](models-inventory.md)。要点：H3 视频+H3-Image+tela+Qwen-Image+工具模型全就绪；**Wan 系列全部丢失需重建**（单文件系可全软链共享盘，Wan-VACE 1.3B diffusers 与 Wan-Animate bf16 transformer 需下载/转换）。
 - ⚠️ 共享盘只读不可控（被删/更新会断链，hf-mirror 可兜底重下）
 
 ## 4. 服务管理实战纪律
