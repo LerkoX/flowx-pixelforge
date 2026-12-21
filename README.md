@@ -137,6 +137,10 @@ vae.*/lora.apply/controlnet.*/embedding.load/motion.load）、`sd3.*`、`flux.*`
 
 欢迎提交 Pull Request。首次贡献请先阅读 [CONTRIBUTING.md](CONTRIBUTING.md)（含 CLA 签署说明）。
 
-## License
+## 引用与致谢
 
-本项目以 [GPL-3.0-or-later](LICENSE) 协议开源，商业许可见 [COMMERCIAL.md](COMMERCIAL.md)。
+如果你的项目参考、借鉴或基于本项目构建，请在你的 README 或文档中放上本项目链接：
+
+[flowx-pixelforge](https://github.com/LerkoX/flowx-pixelforge)
+
+这是对我们工作的支持，也是我们持续维护的动力。
