@@ -82,6 +82,17 @@ def _safe(fn, *args):
         return None
 
 
+def _tree_rss_mb(ps):
+    """本进程 + 所有递归子进程的 RSS 合计（MB）；单个子进程读不到跳过。"""
+    total = _proc.memory_info().rss
+    for child in _proc.children(recursive=True):
+        try:
+            total += child.memory_info().rss
+        except Exception:
+            pass
+    return round(total / 1024**2)
+
+
 def snapshot(disk_paths=()):
     """一帧系统快照（metrics_history 采样器 / 监控页的数据源）。
 
@@ -106,8 +117,32 @@ def snapshot(disk_paths=()):
         "swap_percent": getattr(sw, "percent", None) if sw else None,
         # 本进程 RSS：model offload 的权重宿主，offload 压力的第一手指标
         "proc_rss_mb": _safe(lambda: round(_proc.memory_info().rss / 1024**2)),
+        # 进程树 RSS（本进程 + 子进程，如 tela sidecar / subprocess 引擎）：
+        # tela 等外部引擎运行在独立进程，proc_rss_mb 看不到；这里补上全树口径。
+        "proc_tree_rss_mb": _safe(lambda: _tree_rss_mb(ps)),
         "disks": [],
     }
+    # 外部引擎（tela / magi2 sidecar）逐 pid RSS 与声明显存（来自登记簿，不探活）
+    try:
+        from . import ext_engines
+        eng_items = []
+        for e in ext_engines.items():
+            rss = None
+            pid = e.get("pid")
+            if pid:
+                try:
+                    rss = round(ps.Process(int(pid)).memory_info().rss / 1024**2)
+                except Exception:
+                    rss = None
+            eng_items.append({"name": e.get("name"), "pid": pid,
+                              "rss_mb": rss, "vram_mb": e.get("vram_mb")})
+        out["external_engines"] = eng_items
+        out["external_rss_mb"] = (
+            sum(x["rss_mb"] for x in eng_items
+                if isinstance(x.get("rss_mb"), (int, float)))
+            if eng_items else 0)
+    except Exception:
+        pass
     for label, path in disk_paths or ():
         du = _safe(ps.disk_usage, path)
         out["disks"].append({

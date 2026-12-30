@@ -89,15 +89,23 @@ class ObjectStore:
 
         拷而非引用：对象目录是仓库自己的地盘（TTL 到点要删文件），不能指向
         调用方的临时上传目录（删了别人的原片 / 或者对象过期把上传物一起删掉）。
+        `_delete_source=True`（tela 等临时产物）：拷贝成功后顺手删源文件，
+        避免 tmp 目录堆积（磁盘双份占用；清理只靠 2h 后台扫描不够及时）。
         """
         src = data["path"]
         if not os.path.isfile(src):
             raise ValueError(f"VIDEO source file not found: {src}")
+        delete_source = bool(data.get("_delete_source") or data.get("delete_source"))
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         try:
             shutil.copyfile(src, path)
         except OSError as e:  # noqa: BLE001 - 磁盘满/权限：给出可操作报错
             raise ValueError(f"VIDEO copy {src} -> {path} failed: {e}")
+        if delete_source:
+            try:
+                os.unlink(src)
+            except OSError:
+                pass
         return {"path": path,
                 "fps": int(data.get("fps") or 24),
                 "num_frames": int(data.get("num_frames") or 0)}

@@ -16,7 +16,7 @@ import time
 import torch
 import diffusers
 
-from . import lease, offload, ops, sniff, vram
+from . import ext_engines, lease, offload, ops, sniff, vram
 
 MODELS_DIR = os.environ.get("MODELS_DIR", "/models")
 LORAS_DIR = os.environ.get("LORAS_DIR", "/loras")
@@ -708,13 +708,18 @@ class ModelManager:
             return False
         others_keys = self.leases.keys_of_others(lease.current())
         others = sum(self._vram_size(k) for k in others_keys if k in self._pipes)
-        budget = total - VRAM_RESERVE_MB * 1024**2
+        # 外部引擎（tela 等 sidecar）占用的显存不在 torch 账本里，但物理上同卡：
+        # 总量仲裁必须把它扣掉（声明值；/free 后会归零，插件下次渲染再抬升）。
+        ext_bytes = ext_engines.total_vram_mb() * 1024**2
+        budget = total - VRAM_RESERVE_MB * 1024**2 - ext_bytes
         if others + int(need) <= budget:
             return False
         holders = self.leases.leases_holding(sorted(others_keys),
                                             exclude=lease.current())
         detail = (f"本次加载需 {need / 1024**2:.0f}MB + 其它执行租约占用 "
-                  f"{others / 1024**2:.0f}MB > 物理可用预算 {budget / 1024**2:.0f}MB"
+                  f"{others / 1024**2:.0f}MB + 外部引擎占用 "
+                  f"{ext_bytes / 1024**2:.0f}MB > 物理可用预算 "
+                  f"{budget / 1024**2:.0f}MB"
                   f"（占用租约：{sorted(holders) or '(未知)'}）")
         if self._strict():
             raise RuntimeError(oversub_help(detail))
@@ -904,16 +909,50 @@ class ModelManager:
                 return
             self._evict_pass(need, free)  # 过期/卸载后新可汰条目补汰
 
+    def _release_external_engines(self):
+        """腾显存前自动释放登记了 auto_release 的外部引擎（tela /free 等）。
+
+        为什么需要（2026-12-31 tela 治理）：tela sidecar 常驻 6~8GB 显存但
+        不在 torch 账本里，切 H3/Wan 前全靠流水线里人肉插 tela-free 节点；
+        忘了就 OOM / 掉 host 兜底。这里在 free 不足时自动 POST release_url，
+        释放失败只告警不中断（后续仍有淘汰/预算检查兜底）。
+        """
+        names = ext_engines.auto_release_names()
+        if not names:
+            return False
+        print(f"[model-manager] 外部引擎占用显存且余量不足 → 自动释放: "
+              f"{names}", flush=True)
+        try:
+            res = ext_engines.release_all()
+        except Exception as e:  # noqa: BLE001 - 释放失败不阻断加载
+            print(f"[model-manager] 自动释放外部引擎异常（忽略）: {e}",
+                  flush=True)
+            return False
+        for r in res:
+            print(f"[model-manager] 外部引擎释放 {r.get('name')}: "
+                  f"ok={r.get('ok')} elapsed={r.get('elapsed_s')}s "
+                  f"resp={str(r.get('response'))[:120]}", flush=True)
+        return True
+
     def _evict_if_needed(self, need_bytes=0):
         """加载前腾地方：条目数上限 + 显存预算（app.vram.plan_eviction 决策）。
 
         need_bytes=0 时只看条目数（如 idle 场景）；>0 时按"余量 + 淘汰体积 ≥ 需求
         + reserve"判定，并把估算按 VRAM_LOAD_FACTOR 放大。
+
+        余量不足时先尝试自动释放外部引擎（tela 等 sidecar）再走 torch LRU；
+        即使当前没有任何 torch 常驻条目也要走这一步（首次加载时 tela 可能
+        已经占着显存）。
         """
-        if not self._pipes:
-            return
         need = int(need_bytes * VRAM_LOAD_FACTOR) if need_bytes else 0
         free = self._free_bytes() if (VRAM_BUDGET and need) else None
+        if need and free is not None:
+            need_total = need + VRAM_RESERVE_MB * 1024**2
+            if free < need_total and ext_engines.auto_release_names():
+                self._release_external_engines()
+                free = self._free_bytes() if free is not None else None
+        if not self._pipes:
+            return
         self._evict_pass(need, free)
         if free is None:
             return

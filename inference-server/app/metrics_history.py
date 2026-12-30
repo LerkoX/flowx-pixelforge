@@ -135,6 +135,8 @@ def _sample(now=None):
                 "swap_pct": s.get("swap_percent"),
                 "swap_used_mb": s.get("swap_used_mb"),
                 "proc_rss_mb": s.get("proc_rss_mb"),
+                "proc_tree_rss_mb": s.get("proc_tree_rss_mb"),
+                "external_rss_mb": s.get("external_rss_mb"),
                 "env_label": s.get("env_label"),
             })
             if s.get("disks"):
@@ -146,6 +148,12 @@ def _sample(now=None):
         pass
 
     frame.update(_torch_vram())
+    try:
+        from . import ext_engines
+        frame["external_vram_mb"] = ext_engines.total_vram_mb()
+        frame["external_count"] = len(ext_engines.items())
+    except Exception:
+        pass
     frame.update(_jobs_view())
 
     if _store is not None:

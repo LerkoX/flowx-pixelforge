@@ -36,7 +36,7 @@ from fastapi.responses import FileResponse, Response
 from PIL import Image
 from pydantic import BaseModel, Field
 
-from . import engine, events, gpu_probe, lease, metrics_history, ops, plugins, policy, preview, sniff, sys_probe
+from . import engine, events, ext_engines, gpu_probe, lease, metrics_history, ops, plugins, policy, preview, sniff, sys_probe
 from . import model_manager as _mm
 from .jobs import JobManager
 from .model_manager import OFFLOAD_MODE, QUANTIZATION, ModelManager
@@ -362,6 +362,22 @@ class InterruptReq(BaseModel):
     job_id: str | None = None
 
 
+class EngineRegisterReq(BaseModel):
+    name: str
+    kind: str = "sidecar"
+    pid: int | None = None
+    port: int | None = None
+    vram_mb: int = 0
+    health_url: str = ""
+    release_url: str = ""
+    auto_release: bool = True
+    meta: dict = Field(default_factory=dict)
+
+
+class EngineNameReq(BaseModel):
+    name: str = ""
+
+
 # ---------- 系统端点 ----------
 
 @app.get("/health")
@@ -436,7 +452,61 @@ def health(modules: int = 0):
         if modules:
             info["module_map"] = {k: models.module_map(k)
                                   for k in models.resident()}
+    # 外部引擎（tela / magi2 等 sidecar）资源账本：不入 torch 口径，单列透出。
+    try:
+        info["external_engines"] = ext_engines.snapshot(probe=True)
+        info["external_vram_mb"] = ext_engines.total_vram_mb()
+    except Exception as e:  # noqa: BLE001 - 观测失败不拖垮 /health
+        info["external_engines"] = []
+        info["external_vram_mb"] = 0
+        info["external_engines_error"] = str(e)[:200]
     return info
+
+
+@app.get("/engines", dependencies=[Depends(auth)])
+def list_engines():
+    """外部引擎登记簿 + 实时探活（tela / magi2 等 sidecar 的统一观测视图）。"""
+    return {"engines": ext_engines.snapshot(probe=True),
+            "total_vram_mb": ext_engines.total_vram_mb()}
+
+
+@app.post("/engines/register", dependencies=[Depends(auth)])
+def register_engine(req: EngineRegisterReq):
+    """插件/运维登记外部引擎（按 name 幂等 upsert）。"""
+    try:
+        entry = ext_engines.register(
+            req.name, kind=req.kind, pid=req.pid, port=req.port,
+            vram_mb=req.vram_mb, health_url=req.health_url,
+            release_url=req.release_url, auto_release=req.auto_release,
+            meta=req.meta)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return entry
+
+
+@app.post("/engines/unregister", dependencies=[Depends(auth)])
+def unregister_engine(req: EngineNameReq):
+    removed = ext_engines.unregister(req.name or None)
+    return {"removed": removed}
+
+
+@app.post("/engines/release", dependencies=[Depends(auth)])
+def release_engine(req: EngineNameReq):
+    """显式释放外部引擎占用的显存（name 空 = 释放全部可自动释放引擎）。"""
+    if req.name:
+        return {"results": [ext_engines.release(req.name)]}
+    return {"results": ext_engines.release_all()}
+
+
+@app.on_event("shutdown")
+def _release_external_on_shutdown():
+    """服务关闭时尽力释放外部引擎显存（不杀进程：sidecar 跨重启复用）。"""
+    try:
+        res = ext_engines.release_all()
+        if res:
+            print(f"[shutdown] release external engines: {res}", flush=True)
+    except Exception as e:  # noqa: BLE001 - 关闭钩子绝不阻塞退出
+        print(f"[shutdown] release external engines failed: {e}", flush=True)
 
 
 @app.get("/gpu", dependencies=[Depends(auth)])
