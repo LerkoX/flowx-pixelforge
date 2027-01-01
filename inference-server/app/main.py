@@ -466,9 +466,11 @@ def health(modules: int = 0):
     try:
         info["external_engines"] = ext_engines.snapshot(probe=True)
         info["external_vram_mb"] = ext_engines.total_vram_mb()
+        info["external_reservations"] = ext_engines.reservations()
     except Exception as e:  # noqa: BLE001 - 观测失败不拖垮 /health
         info["external_engines"] = []
         info["external_vram_mb"] = 0
+        info["external_reservations"] = []
         info["external_engines_error"] = str(e)[:200]
     return info
 
