@@ -11,6 +11,13 @@ tela / 未来的 magi2 等外部进程（sidecar）占用显存与内存，但 M
 - `/engines` API 支持查询 / 注册 / 注销 / 显式释放；监控页与 sys_probe
   可展示外部引擎 RSS / 显存。
 
+**sidecar 启动闸门（2027-01）**：`_evict_if_needed` 只挂在 torch 模型加载路径上，
+`xxx.load` 这类插件算子自己 spawn sidecar 时**完全不经过 ModelManager** ⇒ 两个 sidecar
+（tela / magi2）同卡时互相挤占、必 OOM。`reserve()` 补上这一环：
+
+    可用 = 物理余量 − Σ其它引擎声明 − Σ其它预占 − 保留量
+    不足 → 先按 LRU 释放空闲 sidecar → 再淘汰无租约 torch 模型 → 仍不足则拒绝
+
 纯 stdlib 可导入（测试不依赖 torch / fastapi）；线程安全。
 """
 import json
@@ -23,6 +30,15 @@ import urllib.request
 
 _LOCK = threading.Lock()
 _ENGINES = {}
+# reserve 全程持这把锁（release 可能耗时数十秒，但必须串行：否则两个 load 同时
+# 进来会各自算出"够"然后一起 spawn，双双 OOM）。RLock 允许同线程重入
+# （reserve → release → register 都在同一线程）。
+_RESERVE_LOCK = threading.RLock()
+_RESERVATIONS = {}          # name -> {"need_mb", "at", "expires"}
+RESERVE_TTL = float(os.environ.get("EXT_ENGINE_RESERVE_TTL", "300"))
+RESERVE_MARGIN_MB = int(os.environ.get("EXT_ENGINE_RESERVE_MARGIN_MB", "512"))
+# 探活里代表"有任务在跑"的字段（tela / magi2 的 /health 都有）
+_BUSY_KEYS = ("jobs_in_progress", "jobs_running", "busy")
 
 _NAME_RE = re.compile(r"^[A-Za-z0-9_.@:-]{1,80}$")
 PROBE_TIMEOUT = float(os.environ.get("EXT_ENGINE_PROBE_TIMEOUT", "0.5"))
@@ -120,6 +136,8 @@ def register(name, *, kind="sidecar", pid=None, port=None, vram_mb=None,
         elif cur.get("freed_at"):
             entry["freed_at"] = cur["freed_at"]
         _ENGINES[name] = entry
+        # 登记成功 = spawn 完成 → 同名预占作废（预占额度转成实际声明）
+        _RESERVATIONS.pop(name, None)
         return dict(entry)
 
 
@@ -127,9 +145,11 @@ def unregister(name=None):
     """注销一个（name）或全部（name 空）外部引擎，返回被移除的名字列表。"""
     with _LOCK:
         if name:
+            _RESERVATIONS.pop(str(name), None)
             return [str(name)] if _ENGINES.pop(str(name), None) is not None else []
         names = list(_ENGINES)
         _ENGINES.clear()
+        _RESERVATIONS.clear()
         return names
 
 
@@ -146,9 +166,10 @@ def get(name):
 
 
 def clear():
-    """测试用：清空登记簿。"""
+    """测试用：清空登记簿与预占。"""
     with _LOCK:
         _ENGINES.clear()
+        _RESERVATIONS.clear()
 
 
 def total_vram_mb():
@@ -202,7 +223,8 @@ def _probe_one(entry):
         out["alive"] = bool(body.get("ok", True))
         out["live"] = {k: body.get(k) for k in
                        ("ok", "ready", "version", "gpu", "vram_free_mb",
-                        "vram_total_mb")}
+                        "vram_total_mb", "jobs_in_progress", "jobs_queued",
+                        "jobs_running", "busy")}
     else:
         out["alive"] = False
         out["live"] = {"error": str(body)[:200]}
@@ -259,3 +281,170 @@ def release_all(names=None):
         else:
             targets = [str(n) for n in names]
     return [release(n) for n in targets]
+
+
+# ---------- sidecar 启动闸门（reserve） ----------
+
+def _sweep_reservations(now=None):
+    """清掉过期预占（spawn 崩溃没来 register 时靠 TTL 回收）。"""
+    now = time.time() if now is None else now
+    with _LOCK:
+        dead = [k for k, v in _RESERVATIONS.items() if float(v.get("expires") or 0) < now]
+        for k in dead:
+            _RESERVATIONS.pop(k, None)
+        return dead
+
+
+def reservations():
+    """当前预占快照（/health 透出，便于排查"显存去哪了"）。"""
+    _sweep_reservations()
+    with _LOCK:
+        return [dict(name=k, **{kk: vv for kk, vv in v.items()}) for k, v in _RESERVATIONS.items()]
+
+
+def reserved_mb(exclude=()):
+    """预占显存合计（MB），可排除指定引擎。"""
+    _sweep_reservations()
+    ex = {str(x) for x in (exclude or ())}
+    with _LOCK:
+        return sum(int(v.get("need_mb") or 0) for k, v in _RESERVATIONS.items() if k not in ex)
+
+
+def cancel_reservation(name):
+    """spawn 失败时回滚预占（register 成功则自动清除预占）。"""
+    with _LOCK:
+        return bool(_RESERVATIONS.pop(str(name), None))
+
+
+def _is_busy(entry):
+    """引擎是否有任务在跑（探活 live 里的 jobs_in_progress 等）。无健康信息 → False。"""
+    live = entry.get("live") or {}
+    for k in _BUSY_KEYS:
+        try:
+            if int(live.get(k) or 0) > 0:
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def reserve(name, need_mb, *, probe_free=None, evict_torch=None, exclude=(),
+            busy_check=True, margin_mb=None, ttl=None, release_timeout=None):
+    """为即将启动的 sidecar 预留显存；不足时按 LRU 释放其它引擎 / 淘汰 torch 模型。
+
+    参数：
+    - `name`：引擎名（与 register 同名；重入时不会把自己释放掉）
+    - `need_mb`：本次需要的显存（MB，声明值/预算档）
+    - `probe_free`：callable() -> 可用字节（或 None=未知）。服务端传 ModelManager._free_bytes
+    - `evict_torch`：callable(need_bytes) -> [{"key","bytes"}]，淘汰无租约 torch 模型；
+      None = 不允许动 torch 模型（只释放 sidecar）
+    - `exclude`：永不动这些引擎（如同一次执行里刚登记的）
+    - `busy_check`：跳过有任务在跑的 sidecar（否则会掐掉正在渲染的任务）
+    - `margin_mb`：额外保留量（默认 RESERVE_MARGIN_MB）
+    返回 dict：
+      {"ok", "name", "need_mb", "available_before_mb", "available_after_mb",
+       "released":[{name,ok,vram_mb,elapsed_s}], "evicted":[{key,bytes}],
+       "skipped_busy":[name], "failed":[{name,error}], "shortfall_mb", "reservation_ttl"}
+    不抛异常（调用方按 ok 决定是否 spawn）。
+    """
+    name = str(name or "").strip()
+    if not _NAME_RE.match(name):
+        return {"ok": False, "name": name, "error": f"bad engine name {name!r}"}
+    try:
+        need = max(0, int(need_mb or 0))
+    except (TypeError, ValueError):
+        return {"ok": False, "name": name, "error": f"need_mb must be an int, got {need_mb!r}"}
+    margin = int(RESERVE_MARGIN_MB if margin_mb is None else margin_mb)
+    ttl_s = float(RESERVE_TTL if ttl is None else ttl)
+    ex = {str(x) for x in (exclude or ())} | {name}
+
+    released, evicted, skipped_busy, failed = [], [], [], []
+    with _RESERVE_LOCK:
+        _sweep_reservations()
+
+        def _free_mb():
+            if probe_free is None:
+                return None
+            try:
+                b = probe_free()
+            except Exception as e:  # noqa: BLE001 - 探测失败按未知处理
+                print(f"[ext-engines] probe_free 异常（按未知处理）: {e}", flush=True)
+                return None
+            return None if b is None else int(b // 1024**2)
+
+        def _available():
+            """可用显存（MB）。
+
+            ⚠️ 只扣**预占**与 margin：物理余量（probe_free 实时读驱动）已经反映了
+            其它引擎与 torch 模型的真实占用，再减它们的声明值就是双重扣减
+            （单测 test_ext_engines_reserve.py 抓到的 bug）。
+            释放 sidecar 后必须**重新**调本函数（重读物理余量），不能用旧值。
+            """
+            f = _free_mb()
+            if f is None:
+                return None
+            return f - reserved_mb(exclude=ex) - margin
+
+        before = _available()
+        avail = before
+
+        # ---- 第 1 步：LRU 释放空闲 sidecar ----
+        # 物理余量未知（probe_free=None / 无 CUDA）时也走一遍：把空闲 sidecar 全放掉
+        # 腾地方，但不阻塞启动（avail 未知 ⇒ 后续判定放行，交给 OOM 自愈兜底）。
+        if avail is None or avail < need:
+            entries = snapshot(probe=True) if busy_check else items()
+            cands = [e for e in entries
+                     if e.get("name") not in ex
+                     and e.get("auto_release") and e.get("release_url")
+                     and int(e.get("vram_mb") or 0) > 0]
+            cands.sort(key=lambda e: float(e.get("updated_at") or 0))  # LRU：最久未用先放
+            for e in cands:
+                if avail is not None and avail >= need:
+                    break
+                if busy_check and _is_busy(e):
+                    skipped_busy.append(e["name"])
+                    continue
+                claimed = int(e.get("vram_mb") or 0)
+                res = release(e["name"], timeout=release_timeout)
+                released.append({"name": e["name"], "ok": bool(res.get("ok")),
+                                 "vram_mb": claimed,
+                                 "elapsed_s": res.get("elapsed_s"),
+                                 "error": res.get("error")})
+                if res.get("ok"):
+                    avail = _available()
+                else:
+                    failed.append({"name": e["name"],
+                                   "error": str(res.get("error") or res.get("response"))[:200]})
+
+        # ---- 第 2 步：仍不足且允许动 torch → 淘汰无租约模型（LRU）----
+        if avail is not None and avail < need and evict_torch is not None:
+            shortfall = (need - avail) * 1024**2
+            try:
+                got = evict_torch(shortfall) or []
+            except Exception as e:  # noqa: BLE001 - 淘汰失败不抛，返回不足
+                print(f"[ext-engines] evict_torch 异常（忽略）: {e}", flush=True)
+                got = []
+            for it in got:
+                evicted.append({"key": it.get("key"),
+                                "bytes": int(it.get("bytes") or 0)})
+            if got:
+                avail = _available()
+
+        ok = avail is None or avail >= need
+        shortfall = 0 if ok else int(need - (avail or 0))
+        if ok:
+            now = time.time()
+            with _LOCK:
+                _RESERVATIONS[name] = {"need_mb": need, "at": now,
+                                       "expires": now + ttl_s}
+        out = {"ok": ok, "name": name, "need_mb": need,
+               "available_before_mb": before, "available_after_mb": avail,
+               "released": released, "evicted": evicted,
+               "skipped_busy": skipped_busy, "failed": failed,
+               "shortfall_mb": shortfall,
+               "reservation_ttl": ttl_s if ok else 0}
+        print(f"[ext-engines] reserve({name}, need={need}MB) -> ok={ok} "
+              f"avail {before}→{avail}MB released={[r['name'] for r in released if r['ok']]} "
+              f"evicted={[e['key'] for e in evicted]} busy={skipped_busy} "
+              f"shortfall={shortfall}MB", flush=True)
+        return out

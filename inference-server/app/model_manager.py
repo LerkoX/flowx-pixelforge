@@ -969,6 +969,46 @@ class ModelManager:
             # B4 总量仲裁：余量不足且别的租约占着大盘时，把事实说清（strict 直接拒）
             self._check_total_budget(need)
 
+    def evict_for_external(self, need_bytes):
+        """为外部引擎（sidecar）腾显存：淘汰无 pin / 无其它租约的 torch 模型（LRU）。
+
+        为什么单独开一个口（2027-01 sidecar 闸门）：`tela.load` / `magi2.load` 这类
+        插件算子自己 spawn sidecar，**不经过 `_evict_if_needed`**（它只挂在 torch 加载
+        路径上）⇒ 两个 sidecar 同卡互相挤占、必 OOM。`ext_engines.reserve()` 在释放
+        空闲 sidecar 仍不足时回调本方法，走与 torch 加载完全一致的淘汰语义
+        （pin / 其它活跃租约一律跳过，LRU 决策），并返回淘汰明细供日志与响应使用。
+
+        返回 [{"key": 被淘汰的缓存键, "bytes": 释放的显存估算}]。
+        """
+        with self._lock:
+            if not self._pipes:
+                return []
+            free = self._free_bytes()
+            pinned = set(self._pins)
+            if self.extra_pinned is not None:
+                try:
+                    pinned |= set(self.extra_pinned() or ())
+                except Exception:  # noqa: BLE001 - 回调故障不阻断（退回纯执行期 pin）
+                    pass
+            pinned |= self.leases.keys_of_others(lease.current())
+            plan = vram.plan_eviction(
+                [(k, self._vram_size(k), self._last_used.get(k, 0)) for k in self._pipes],
+                free_bytes=free or 0,
+                need_bytes=int(need_bytes or 0),
+                reserve_bytes=VRAM_RESERVE_MB * 1024**2 if free is not None else 0,
+                max_resident=MAX_RESIDENT,
+                pinned=pinned)
+            out = []
+            for victim in plan:
+                size = int(self._vram_size(victim) or 0)
+                self._do_evict(victim)
+                out.append({"key": victim, "bytes": size})
+            if out:
+                print(f"[model-manager] 为外部引擎腾显存 → 淘汰 torch 模型 "
+                      f"{[(o['key'], round(o['bytes'] / 1024**2)) for o in out]}",
+                      flush=True)
+            return out
+
     # ---------- 显式卸载（dev-plan §21.3 任务 2） ----------
 
     def find_keys(self, target):

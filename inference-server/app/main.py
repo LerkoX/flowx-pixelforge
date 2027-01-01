@@ -378,6 +378,16 @@ class EngineNameReq(BaseModel):
     name: str = ""
 
 
+class EngineReserveReq(BaseModel):
+    """sidecar 启动闸门（2027-01）：预留显存，不足时 LRU 释放其它引擎 / 淘汰 torch 模型。"""
+    name: str = ""
+    need_vram_mb: int = 0
+    exclude: list = []
+    evict_torch: bool = True       # 允许淘汰无租约 torch 模型
+    busy_check: bool = True        # 跳过有任务在跑的 sidecar
+    margin_mb: int = None
+
+
 # ---------- 系统端点 ----------
 
 @app.get("/health")
@@ -488,6 +498,32 @@ def register_engine(req: EngineRegisterReq):
 def unregister_engine(req: EngineNameReq):
     removed = ext_engines.unregister(req.name or None)
     return {"removed": removed}
+
+
+@app.post("/engines/reserve", dependencies=[Depends(auth)])
+def reserve_engine(req: EngineReserveReq):
+    """为即将启动的 sidecar 预留显存（不足时 LRU 释放空闲引擎 / 淘汰无租约 torch 模型）。
+
+    插件算子（tela.load / magi2.load）在服务端进程内可直接调 `ext_engines.reserve()`，
+    本端点主要给运维/调试与远程编排用。**会真的释放 sidecar 或淘汰模型**，慎用。
+    """
+    try:
+        res = ext_engines.reserve(
+            req.name, req.need_vram_mb,
+            probe_free=lambda: models._free_bytes(),
+            evict_torch=(lambda need: models.evict_for_external(need)) if req.evict_torch else None,
+            exclude=tuple(req.exclude or ()),
+            busy_check=req.busy_check,
+            margin_mb=req.margin_mb)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return res
+
+
+@app.post("/engines/reservation/cancel", dependencies=[Depends(auth)])
+def cancel_reservation(req: EngineNameReq):
+    """spawn 失败时回滚预占（register 成功会自动清除同名预占）。"""
+    return {"cancelled": ext_engines.cancel_reservation(req.name)}
 
 
 @app.post("/engines/release", dependencies=[Depends(auth)])
