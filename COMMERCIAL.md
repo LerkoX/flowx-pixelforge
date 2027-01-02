@@ -87,18 +87,6 @@ FlowX 采用**双许可（Dual Licensing）**模式发布：
 双许可的含义是：**未来的版本**会继续同时提供 GPL 与商业两条通道，而不是
 「先开源后转闭源」。本项目不会撤回已发布的开源授权。
 
-## 7. 贡献者
-
-商业许可的可持续性依赖于对全部代码的再授权能力。因此**任何贡献都需要先签署
-[贡献者许可协议（CLA）](./CLA.md)**：
-
-- 你**不会**转让著作权，仍然拥有你的代码
-- 你授予项目方将你的贡献以任意许可证条款（含专有商业许可）再许可与分发的权利
-
-详见 [`CONTRIBUTING.md`](./CONTRIBUTING.md)。
-
----
-
 ## English Summary
 
 FlowX is **dual-licensed**: the community edition is available under
