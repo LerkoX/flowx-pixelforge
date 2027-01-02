@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""InstantID 真机验收（GTX 1080 8GB，经 cpolar 隧道；dev-plan 二十八）。
+"""InstantID 真机验收（GTX 1080 8GB，经 cpolar 隧道）。
 
 前置：Phase 0 权重已就位（/models/ipadapter/instantid-ip-adapter.bin、
 /models/instantid-controlnet/、/models/insightface/models/antelopev2/），

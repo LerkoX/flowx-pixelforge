@@ -77,7 +77,7 @@ def plugin_module_name(filename: str) -> str:
 def drop_bytecode_cache(path: str) -> int:
     """删掉该文件对应的字节码缓存，返回删除个数。
 
-    ⚠️ 真机复现（dev-plan §52.7）：同文件名重传时，若**新内容与旧内容字节数相同**且写入
+    ⚠️ 真机复现：同文件名重传时，若**新内容与旧内容字节数相同**且写入
     **落在同一秒**，CPython 的 .pyc 有效性校验（mtime + size）会判定缓存仍有效 ⇒
     **执行旧代码**：插件热更新静默失效（实测两份 145 字节源码同秒写入，第二次 load_plugin
     仍返回第一次声明的算子名）。缓存文件名用的是**文件 stem**（`<stem>.cpython-310.pyc`），

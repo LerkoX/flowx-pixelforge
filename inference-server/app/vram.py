@@ -1,4 +1,4 @@
-"""显存预算计算（纯 stdlib，可单测；dev-plan §21.3 任务 1）。
+"""显存预算计算（纯 stdlib，可单测）。
 
 把"这批模型装不下"这件事**算清楚**，且不依赖 torch/GPU：
 - `estimate_bytes()`：待加载模型的实际体积（读 safetensors header 精确计算，
@@ -8,7 +8,7 @@
 model_manager 只负责取运行时数值（`torch.cuda.mem_get_info()`、已常驻条目的
 体积/最近使用时间）并应用结果；决策逻辑放在这里，便于在没有 GPU 的环境单测。
 
-不假设卡型（dev-plan §9.6 纪律 #1）：只看运行时余量与 reserve 配置。
+不假设卡型：只看运行时余量与 reserve 配置。
 
 另含**物理超订判定**（WSL2/WDDM host memory 兜底检测，exec 795 事故）：
 OOM 自愈护栏（engine._call_op）在 WSL2 上永远不触发（CUDA 走主机内存兜底而不报

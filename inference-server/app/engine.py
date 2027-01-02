@@ -19,7 +19,7 @@ from .registry import OBJ_TYPES, meta_to_objects, outputs_to_store
 _CACHE = {}  # 跨调用缓存：node_key -> {port: meta}
 EXEC_LOCK = threading.Lock()  # GPU 串行：同步 /graph、/op 与异步 job worker 互斥
 
-# ---------- 显存护栏（dev-plan §21.3 任务 1/3） ----------
+# ---------- 显存护栏 ----------
 
 # 注入点（main.py 装配 app.model_manager.VramGuard；测试可注入假护栏）。
 # 引擎不依赖 ModelManager 本体：只要求 pin_objects / unpin / evict_for_oom 三个方法。

@@ -392,7 +392,7 @@ class EngineReserveReq(BaseModel):
 
 @app.get("/health")
 def health(modules: int = 0):
-    """健康检查 + 显存治理诊断（dev-plan §21.3 任务 1/3/4 的数据源）。
+    """健康检查 + 显存治理诊断。
 
     vram_free_mb / resident_models 供 inference-ensure 的显存闸门（min_vram_mb）判断；
     resident_details 给每个常驻条目的体积估算与在用状态；degraded 记录 OOM 自愈史。
@@ -774,7 +774,7 @@ class UnloadReq(BaseModel):
 def model_policy_get():
     """读显存/淘汰策略旋钮（可写项 + 只读观测项）。
 
-    定位：单流水线串行时的策略实验工具（dev-plan §P1）。并发执行下动旋钮会互相干扰。
+    定位：单流水线串行时的策略实验工具。并发执行下动旋钮会互相干扰。
     """
     _attach_policy()
     snap = policy.snapshot()
@@ -969,7 +969,7 @@ def run_op(req: OpReq, x_flowx_lease: str = Header(default="")):
         try:
             return engine.run_op(store, registry, req.name, req.inputs)
         except (KeyError, TypeError, ValueError, FileNotFoundError, RuntimeError) as e:
-            # RuntimeError 含显存自愈失败的可执行指引（dev-plan §21.3 任务 3）：
+            # RuntimeError 含显存自愈失败的可执行指引：
             # 必须作为 detail 回到调用方节点，否则只剩一句 "HTTP 500"
             raise HTTPException(status_code=400, detail=str(e))
     finally:
@@ -1269,7 +1269,7 @@ def acquire_gate(x_flowx_lease: str = Header(default="")):
 
 @app.get("/leases", dependencies=[Depends(auth)])
 def list_leases():
-    """执行租约观测（dev-plan §43.2）：活跃租约及其持有的常驻条目/空闲时长。
+    """执行租约观测：活跃租约及其持有的常驻条目/空闲时长。
     gate_queue：FIFO 闸门等待队列（队首在前）。"""
     return {"leases": models.leases.view(),
             # 诊断：空闲自动释放是否装上了「是否有活任务」回调（None 时退化为纯 TTL 语义）

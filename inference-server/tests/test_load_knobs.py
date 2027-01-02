@@ -1,4 +1,4 @@
-"""加载旋钮全量化（dev-plan §43.1）测试。
+"""加载旋钮全量化测试。
 
 覆盖：
 - model_manager.load_motion：dtype/offload 旋钮的缓存键语义（auto 继承进程级

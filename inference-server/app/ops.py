@@ -573,7 +573,7 @@ def _enable_adapters(pipe, patches):
 def checkpoint_load(models, ckpt, dtype="auto", offload="auto", use_t5="auto"):
     """Checkpoint Loader：加载 checkpoint，返回同一 workflow 的 model/clip/vae 三个视图。
     dtype/offload/use_t5 为性能旋钮（auto 继承服务端环境变量）——旋钮节点化
-    （dev-plan 9.6 纪律 #3）：算子参数可逐次覆盖，不同旋钮组合是独立常驻条目。"""
+    ：算子参数可逐次覆盖，不同旋钮组合是独立常驻条目。"""
     key, _newly = models.load(ckpt, dtype=dtype, offload=offload, use_t5=use_t5)
     pipe = models.get(key)
     return {"model": pipe, "clip": pipe, "vae": pipe}

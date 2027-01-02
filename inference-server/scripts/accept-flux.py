@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FLUX.1-schnell（GGUF 路线）真机验收（GTX 1080 8GB，经隧道；dev-plan 二十九）。
+"""FLUX.1-schnell（GGUF 路线）真机验收（GTX 1080 8GB，经隧道）。
 
 前置：Phase 0 权重就位（/models/flux/flux1-schnell-Q4_K_S.gguf、
 t5xxl-Q4_K_S.gguf、ae.safetensors、clip_l、tokenizer*、t5 config/tokenizer、

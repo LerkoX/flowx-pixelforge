@@ -1,6 +1,6 @@
 """模型管理：checkpoint 常驻显存，**显存预算式** LRU 淘汰；按内容嗅探分派管道类。
 
-淘汰策略（dev-plan §21.3 任务 1）：加载前先按 `torch.cuda.mem_get_info()` 的实时余量
+淘汰策略：加载前先按 `torch.cuda.mem_get_info()` 的实时余量
 与**待加载模型体积估算**（app.vram，读 safetensors header 精确算，不是文件大小）决定
 淘汰谁，`MAX_RESIDENT_MODELS` 降为"条目数兜底上限"；执行中的条目 pin 后跳过淘汰
 （引擎在算子执行期间 pin 在用模型，见 app.engine）。
@@ -49,7 +49,7 @@ QUANTIZATION = offload.resolve_quantization()   # fp8 接口预留，未实现�
 # 只作用于 sniff.IMAGE_ARCHS（SD1.x/SDXL），视频管道不动。VAE_FP32=0 关闭。
 VAE_FP32 = os.environ.get("VAE_FP32", "1").lower() not in ("0", "false", "no")
 
-# SD3.5（MMDiT 新架构，dev-plan 9.6）：T5-XXL fp16 ~9.5GB，超小内存环境预算，
+# SD3.5（MMDiT 新架构）：T5-XXL fp16 ~9.5GB，超小内存环境预算，
 # 默认弃用（CLIP-L/G 双编码器保底，prompt 理解力打折但管线完整）。
 # SD3_USE_T5=1 且内存足够（≥12GB WSL + 错峰/fp8 手段）时再开；
 # 节点/算子级可用 use_t5 参数逐次覆盖本默认值（旋钮节点化纪律 #3）。
@@ -111,7 +111,7 @@ class ModelManager:
         self._last_oversub_warn = 0.0
         self._estimate_cache = {}  # (path, dtype) -> 估算字节数
         self._pins = set()   # 执行中在用的 key（淘汰跳过；引擎算子执行期间 pin）
-        self.leases = lease.LeaseBook()  # 执行租约 → 持有 keys（dev-plan §43.2）
+        self.leases = lease.LeaseBook()  # 执行租约 → 持有 keys
         self._lock = threading.Lock()
         # 淘汰回调 fn(pipe)：装配层注入，用于断开外部引用
         # （如 ObjectStore 中 model/clip/vae 视图持有的管道本体）。
@@ -143,7 +143,7 @@ class ModelManager:
         return out
 
     def _attribute(self, key):
-        """把常驻条目归入当前租约（dev-plan §43.2；无租约调用为零成本 no-op）。"""
+        """把常驻条目归入当前租约。"""
         lid = lease.current()
         if lid:
             self.leases.touch(lid, [key])
@@ -811,7 +811,7 @@ class ModelManager:
 
     def pin(self, *keys):
         """标记 key 为"执行中在用"：淘汰跳过（引擎在算子执行期间调用）。
-        同时归入当前租约名下（租约保护的是"执行用到的模型"，dev-plan §43.2）。"""
+        同时归入当前租约名下（租约保护的是"执行用到的模型"）。"""
         ks = [k for k in keys if k]
         for k in ks:
             self._pins.add(k)
@@ -1025,7 +1025,7 @@ class ModelManager:
                       flush=True)
             return out
 
-    # ---------- 显式卸载（dev-plan §21.3 任务 2） ----------
+    # ---------- 显式卸载 ----------
 
     def find_keys(self, target):
         """按名字/缓存键定位常驻条目。精确键 > 解析到同一文件 > 名字后缀（vae:/cn:）
@@ -1118,7 +1118,7 @@ class ModelManager:
 
     def evict_idle(self, limit=1) -> int:
         """淘汰至多 limit 个**非在用**（未 pin、未被其它租约持有）的最久未用条目；
-        返回实际个数。OOM 自愈用（dev-plan §21.3 任务 3）：绝不动 pin 住的模型，
+        返回实际个数。OOM 自愈用：绝不动 pin 住的模型，
         也不动其它执行租约的模型（§43.2）；本租约自己的闲置条目可汰。"""
         with self._lock:
             protected = set(self._pins) | self.leases.keys_of_others(lease.current())

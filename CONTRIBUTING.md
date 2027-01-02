@@ -85,7 +85,7 @@ peek 1.5s 窗口检出哨兵则关闭重试。
 
 - 面向用户的行为变更，请同步更新 `README.md`
 - 节点清单与元数据变更请同步更新节点仓 `flowx-pixelforge-nodes` 的 `BUNDLE_VERSION`
-- 有意义的变更请追加到 `docs/dev-log.md`
+- 面向用户或开发者的变更请同步更新相关 `README.md` / `docs/`
 
 ## 6. 报告 Bug
 

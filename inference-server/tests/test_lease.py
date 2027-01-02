@@ -1,4 +1,4 @@
-"""执行租约 pin（dev-plan §43.2）测试。
+"""执行租约 pin 测试。
 
 覆盖：
 - lease 模块：sanitize/bind/current 线程本地、LeaseBook 归属/TTL 滑动过期/摘除

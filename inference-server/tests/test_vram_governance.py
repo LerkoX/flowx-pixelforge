@@ -1,4 +1,4 @@
-"""显存治理护栏测试（dev-plan §21.3 任务 1/2/3）。
+"""显存治理护栏测试。
 
 无需 GPU、无需真 torch：注入最小 torch/diffusers stub 后直接测 ModelManager 与
 引擎护栏逻辑（淘汰决策、pin 保护、显式卸载、OOM 自愈、引擎 pin 生命周期）。

@@ -16,8 +16,7 @@ FlowX Studio 上的 ComfyUI 风格文生图 / 图生图 / 音频 / 视频推理�
 | [flowx-vibe-coding](https://github.com/LerkoX/flowx-vibe-coding) | vibe coding 节点包与编排技能 |
 
 > 节点包（原 `nodes/`）已迁到独立仓库 [flowx-pixelforge-nodes](https://github.com/LerkoX/flowx-pixelforge-nodes)；
-> `pipeline/` 历史 yaml 已移除。`docs/dev-log.md` / `docs/dev-plan.md` 是拆分前的历史记录，
-> 其中 `nodes/…`、`pipeline/…` 路径指当时的同仓位置，已不再存在于本仓。
+> `pipeline/` 历史 yaml 已移除。本仓只保留推理服务本体。
 
 ```
 文生图：Checkpoint Loader → CLIP Text Encode(正/反) → Empty Latent → KSampler → VAE Decode → Save Image
@@ -45,12 +44,9 @@ FlowX Studio / 节点（本地或 docker 执行器，Python 瘦客户端，零�
 | --- | --- |
 | `inference-server/` | 推理服务（FastAPI + diffusers），含 `install.sh` 一键安装、Pascal/Modern 两栈 Dockerfile/compose |
 | `inference-server/DEPLOY.md` | 部署与运维手册（环境要求、配置项、网络、显存治理、验证） |
-| `inference-server/ROADMAP.md` | 演进路线图 |
-| `inference-server/UPGRADE-MULTI-ARCH.md` | 多架构升级说明 |
 | `inference-server/app/` | 服务实现（`main.py` 路由、`ops.py` 引擎、`model_manager.py`、`plugins.py`、`ext_engines.py`、`object_store.py`、`checkpoints.py` …） |
 | `inference-server/tests/` | 引擎单测（无 GPU 可跑） |
 | `skills/` | 安装/运维 skill（`flowx-inference-install`） |
-| `docs/dev-log.md`、`docs/dev-plan.md` | 拆分前历史开发日志与规划 |
 
 ## GPU 机器部署（一键，支持 10/20/30/40/50 全系）
 

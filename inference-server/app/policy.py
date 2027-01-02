@@ -11,7 +11,7 @@
 只读观测项：`offload_mode` / `quantization`（env 决定，改需重启）/ `lease_ttl_seconds` /
 `lease_wait_timeout_seconds`（租约语义）。
 
-定位：**单流水线串行时的策略实验工具**（dev-plan §P1「显存策略运维节点」）——
+定位：**单流水线串行时的策略实验工具**——
 并发执行下动这些旋钮会互相干扰，不建议。
 """
 from typing import Any, Callable, Dict

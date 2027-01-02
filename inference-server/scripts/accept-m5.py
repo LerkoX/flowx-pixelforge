@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M5 SDXL 支持 真机验收（GTX 1080 8GB，经 cpolar 隧道；dev-plan 二十五）。
+"""M5 SDXL 支持 真机验收（GTX 1080 8GB，经 cpolar 隧道）。
 
 A 基础链路（M5 验收主体：SDXL 文生图 / 图生图 / hires）
 - t0 预检：/health（diffusers 版本、显存口径）、/models/files（SDXL checkpoint
@@ -408,7 +408,7 @@ def main():
     # 参考图由容器内脚本生成（同一模型/种子/步数/cfg，官方 denoising loop，
     # 输出写 INPUT_DIR/accept-m5-ref.png）；本步骤做像素级比对。
     # 两条进程不能同时常驻 SDXL（8GB 不够），故先卸载本进程常驻模型，
-    # 参考脚本在**另一个容器**里跑（命令见下方打印 + dev-plan 二十五）。
+    # 参考脚本在**另一个容器**里跑（命令见下方打印）。
     if want("t9") and SDXL_CKPT:
         op("model.unload", target="all")
         _, h = call("/health")
