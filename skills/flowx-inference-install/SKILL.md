@@ -68,6 +68,7 @@ CUDA 13.x 移除了 Maxwell/Pascal/Volta 支持，因此**两栈并存，分档�
 - **pascal 生产机（docker 容器）不要用 SIGTERM 优雅重启**——进程会卡 D 状态（Windows 挂载卷 IO/CUDA 释放），容器 running 但端口不通、exec 无响应，唯一解是重启 Docker Desktop。要重启就 `docker restart`
 - `/model/unload` 遇 lease 保护会 skipped，真正清场只有重启进程
 - 插件算子热加载（`/admin/plugins` 上传）即传即生效、免重启——但**只允许节点 ensure_plugin 自注册通道**（见 flowx-node-dev skill 的部署纪律）
+- **Windows 裸机形态（无 Docker/WSL）**：单进程 uvicorn 的 event loop 会被同步重活（加载权重/采样）阻塞，**并发节点请求会互相拖死**（`/ops`、`/leases/acquire` 超时 → 节点 exit code 1）→ **慢加载工作流必须把 mermaid Graph 改成串行链**。完整排障手册见 [references/windows-baremetal.md](references/windows-baremetal.md)（含形态识别、串行化模板、FLUX 8GB 耗时基线、整机挂死处置）
 
 ## 5. 远程/隧道环境运维（cpolar 等）
 

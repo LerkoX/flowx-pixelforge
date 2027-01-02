@@ -25,7 +25,9 @@ import time
 
 HERE = os.path.dirname(__file__)
 sys.path.insert(0, os.path.join(HERE, ".."))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "nodes", "_common"))
+sys.path.insert(0, HERE)
+from _nodes import require  # noqa: E402
+sys.path.insert(0, str(require() / "_common"))
 
 import flowx_client as fc  # noqa: E402
 

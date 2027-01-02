@@ -24,7 +24,7 @@ sys.modules.setdefault("diffusers", _fake_diffusers)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 from PIL import Image
 
@@ -59,16 +59,16 @@ def main():
 
     reg = Registry()
     names = load_plugin(PLUGIN, reg)
-    assert sorted(names) == sorted(EXPECTED), f"registered: {names}"
+    assert sorted({base_op_name(n) for n in names}) == sorted(EXPECTED), f"registered: {names}"
     for name, (inputs, outputs) in EXPECTED.items():
-        op = reg.get(name)
+        op = find_op(reg, name)
         assert op.inputs == inputs, f"{name} inputs: {op.inputs}"
         assert op.outputs == outputs, f"{name} outputs: {op.outputs}"
         assert op.description, f"{name} missing description"
         print(f"ok: {name} spec {list(inputs)} -> {list(outputs)}")
 
-    apply_fn = reg.get("ipadapter.apply").fn
-    load_fn = reg.get("ipadapter.load").fn
+    apply_fn = find_op(reg, "ipadapter.apply").fn
+    load_fn = find_op(reg, "ipadapter.load").fn
     img = Image.new("RGB", (8, 8))
 
     # apply 校验路径（编码前拦截，无需真实编码器/张量）
@@ -160,7 +160,7 @@ def main():
         del os.environ["IPADAPTER_DIR"]
 
     # clip_vision.load 校验路径
-    cv_fn = reg.get("clip_vision.load").fn
+    cv_fn = find_op(reg, "clip_vision.load").fn
     with tempfile.TemporaryDirectory() as d:
         os.environ["CLIP_VISION_DIR"] = d
         try:

@@ -9,6 +9,7 @@ import types
 
 # --- torch 桩（够用即可：nn.Module 基类 + functional.sdpa） ---
 _torch = types.ModuleType("torch")
+_torch.__version__ = "2.3.1"
 _nn = types.ModuleType("torch.nn")
 
 
@@ -47,15 +48,16 @@ sys.modules.setdefault("diffusers", _fake_diffusers)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 from app.plugins import check_plugin_source, load_plugin, sha256_of
 from app.registry import Registry
 
-PLUGIN = str(require() / "flux-sampler" / "server_op.py")
+PLUGIN = str(require() / "nodes" / "flux" / "flux-sampler" / "server_op.py")
 
 EXPECTED = {
-    "flux.unet_load": ({"transformer": "STRING", "dtype": "STRING"},
+    "flux.unet_load": ({"transformer": "STRING", "dtype": "STRING",
+                        "load_8bit": "STRING"},
                        {"model": "MODEL"}),
     "flux.dual_clip_load": ({"t5": "STRING", "dtype": "STRING"},
                             {"clip": "CLIP"}),
@@ -66,8 +68,14 @@ EXPECTED = {
                            "batch_size": "INT"}, {"latent": "LATENT"}),
     "flux.sample": ({"model": "MODEL", "cond": "COND", "latent": "LATENT",
                      "seed": "INT", "steps": "INT", "guidance": "FLOAT",
-                     "denoise": "FLOAT", "preview_every": "INT"},
+                     "denoise": "FLOAT", "preview_every": "INT",
+                     "pulid": "FACE", "pulid_weight": "FLOAT"},
                     {"latent": "LATENT", "seed": "INT"}),
+    "flux.kontext_edit": ({"model": "MODEL", "vae": "VAE", "cond": "COND",
+                           "clip": "CLIP", "image": "IMAGE",
+                           "seed": "INT", "steps": "INT", "guidance": "FLOAT",
+                           "denoise": "FLOAT", "device": "STRING"},
+                          {"image": "IMAGE"}),
     "flux.vae_decode": ({"vae": "VAE", "latent": "LATENT"}, {"image": "IMAGE"}),
     "flux.vae_encode": ({"vae": "VAE", "image": "IMAGE"}, {"latent": "LATENT"}),
     "flux.detail_refine": ({"model": "MODEL", "vae": "VAE", "cond": "COND",
@@ -142,12 +150,12 @@ def test_gguf_shape_semantics():
 
 def test_registry_contract():
     reg = load()
-    specs = {o["name"]: o for o in reg.list()}
-    assert set(specs) == set(EXPECTED)
+    specs = {base_op_name(o["name"]): o for o in reg.list()}
+    assert set(specs) == set(EXPECTED), f"ops={sorted(specs)}"
     for name, (ins, outs) in EXPECTED.items():
         assert specs[name]["inputs"] == ins, f"{name} inputs: {specs[name]['inputs']}"
         assert specs[name]["outputs"] == outs, f"{name} outputs"
-    print("ok: 注册契约（flux 家族 9 算子端口与类型）")
+    print("ok: 注册契约（flux 家族 10 算子端口与类型）")
 
 
 def test_validation_chain():
@@ -170,7 +178,7 @@ def test_validation_chain():
     class NotDualClip:
         pass
     try:
-        reg.get("flux.encode").fn(NotDualClip(), "hi")
+        find_op(reg, "flux.encode").fn(NotDualClip(), "hi")
         raise AssertionError("非 dual_clip_load 产物应拒绝")
     except ValueError as e:
         assert "flux.dual_clip_load" in str(e)
@@ -178,7 +186,7 @@ def test_validation_chain():
     class FakeTransformer:
         pass
     try:
-        reg.get("flux.sample").fn(FakeTransformer(), {"prompt_embeds": 1},
+        find_op(reg, "flux.sample").fn(FakeTransformer(), {"prompt_embeds": 1},
                                   {"width": 1024})
         raise AssertionError("非 unet_load 产物应拒绝")
     except ValueError as e:
@@ -186,7 +194,7 @@ def test_validation_chain():
 
     fake_tx = type("FluxTransformer2DModel", (), {})()
     try:
-        reg.get("flux.sample").fn(fake_tx, {"foo": 1}, {"width": 1024})
+        find_op(reg, "flux.sample").fn(fake_tx, {"foo": 1}, {"width": 1024})
         raise AssertionError("坏 cond 应拒绝")
     except ValueError as e:
         assert "flux.encode" in str(e)

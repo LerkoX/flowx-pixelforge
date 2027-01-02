@@ -14,7 +14,7 @@ import contextlib
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 
 class FakeTensor:
@@ -181,13 +181,13 @@ def test_cond_shapes():
     pooled = FakeTensor((1, 1280))
     cond = SDXLCond(emb, pooled, 1024, 1024)
     check("SDXLCond -> 单段整图段（embeds 承载）",
-          as_cond_segments(cond, "pos") == [(emb, None, 1.0)])
+          as_cond_segments(cond, "pos") == [(emb, None, 1.0, 0.0, 1.0)])
     check("SDXLCond pooled 单段对齐", cond_pooleds(cond) == [pooled])
     check("SDXLCond 尺寸透出", cond_size(cond) == (1024, 1024))
 
     segs = SDXLSegments([(emb, (0, 0, 64, 64), 1.0)], [pooled], 1024, 1024)
     check("SDXLSegments 走段列表校验（3 元组语义不变）",
-          as_cond_segments(segs, "pos") == [(emb, (0, 0, 64, 64), 1.0)])
+          as_cond_segments(segs, "pos") == [(emb, (0, 0, 64, 64), 1.0, 0.0, 1.0)])
     check("SDXLSegments pooled 与段对齐", cond_pooleds(segs) == [pooled])
     check("SDXLSegments 尺寸透出", cond_size(segs) == (1024, 1024))
 
@@ -300,9 +300,9 @@ def _plugin_ops():
 
 def test_plugin_combinations():
     reg = _plugin_ops()
-    set_area = reg.get("cond.set_area").fn
-    combine = reg.get("cond.combine").fn
-    average = reg.get("cond.average").fn
+    set_area = find_op(reg, "cond.set_area").fn
+    combine = find_op(reg, "cond.combine").fn
+    average = find_op(reg, "cond.average").fn
 
     emb_a = FakeTensor((1, 77, 2048))
     pool_a = FakeTensor((1, 1280))

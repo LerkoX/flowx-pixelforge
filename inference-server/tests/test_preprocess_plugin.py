@@ -11,7 +11,7 @@ import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 sys.modules.setdefault("torch", types.ModuleType("torch"))
 
@@ -31,9 +31,12 @@ EXPECTED = {
     "preprocess.canny": ({"image": "IMAGE", "low_threshold": "INT",
                           "high_threshold": "INT"}, {"image": "IMAGE"}),
     "preprocess.openpose": ({"image": "IMAGE", "include_hand": "BOOL",
-                             "include_face": "BOOL"}, {"image": "IMAGE"}),
-    "preprocess.depth": ({"image": "IMAGE", "detect_resolution": "INT"},
-                         {"image": "IMAGE"}),
+                             "include_face": "BOOL", "detector": "STRING"},
+                            {"image": "IMAGE"}),
+    "preprocess.depth": ({"image": "IMAGE", "detect_resolution": "INT",
+                           "keep_loaded": "BOOL"}, {"image": "IMAGE"}),
+    "preprocess.face": ({"image": "IMAGE", "pad": "FLOAT", "out_size": "INT"},
+                        {"image": "IMAGE"}),
 }
 
 
@@ -46,11 +49,11 @@ def main():
 
     reg = Registry()
     names = load_plugin(PLUGIN, reg)
-    assert sorted(names) == sorted(EXPECTED), f"registered: {names}"
+    assert sorted({base_op_name(n) for n in names}) == sorted(EXPECTED), f"registered: {names}"
     print(f"ok: registered ops = {sorted(names)}")
 
     for name, (inputs, outputs) in EXPECTED.items():
-        op = reg.get(name)
+        op = find_op(reg, name)
         assert op.inputs == inputs, f"{name} inputs: {op.inputs}"
         assert op.outputs == outputs, f"{name} outputs: {op.outputs}"
     print("ok: op specs match contract")

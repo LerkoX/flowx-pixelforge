@@ -1,6 +1,6 @@
 """显式存档（P1）：把对象钉到命名存档，跨重启/跨执行可回滚、可分叉。
 
-与 object_cache（自动兜底，开关默认关）的区别：
+与 object_cache（自动兜底，默认开启，OBJECT_DISK_CACHE=0 可关）的区别：
 - 存档是**显式动作**（checkpoint-save 节点 / POST /checkpoints），始终可用，
   不依赖磁盘缓存开关；
 - 存档**不受缓存配额清理**（独立目录），只有显式 DELETE 才消失；

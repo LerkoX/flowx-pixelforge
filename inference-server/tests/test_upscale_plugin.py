@@ -11,7 +11,7 @@ import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 sys.modules.setdefault("torch", types.ModuleType("torch"))
 
@@ -43,15 +43,15 @@ def main():
 
     reg = Registry()
     claimed = load_plugin(PLUGIN, reg)
-    assert sorted(claimed) == sorted(EXPECTED), claimed
+    assert sorted({base_op_name(n) for n in claimed}) == sorted(EXPECTED), claimed
 
     for name, (inputs, outputs) in EXPECTED.items():
-        op = reg.get(name)
+        op = find_op(reg, name)
         assert op.inputs == inputs, (name, op.inputs)
         assert op.outputs == outputs, (name, op.outputs)
 
     # 非 IMAGE 输入拒绝（fn 体内 isinstance 检查在懒加载之前，本地可测）
-    fn = reg.get("image.upscale_with_model").fn
+    fn = find_op(reg, "image.upscale_with_model").fn
     try:
         fn(image="not-a-pil", upscale_model=object(), tile=0)
         raise AssertionError("should reject non-IMAGE")
@@ -67,7 +67,7 @@ def main():
         assert "upscale_model.load" in str(e), e
 
     # 模型不存在 → FileNotFoundError（_resolve 先于重依赖 import，本地可测）
-    fn_load = reg.get("upscale_model.load").fn
+    fn_load = find_op(reg, "upscale_model.load").fn
     try:
         fn_load("definitely_not_exist_model_12345")
         raise AssertionError("should raise FileNotFoundError")

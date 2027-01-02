@@ -28,3 +28,21 @@ def require() -> pathlib.Path:
             f"  1) 把两个仓库并列 clone（../flowx-pixelforge-nodes）；\n"
             f"  2) 设置 FLOWX_NODES_DIR=/path/to/flowx-pixelforge-nodes")
     return NODES
+
+
+def base_op_name(name: str) -> str:
+    """插件族版本戳名 -> 裸算子名（cond.combine@abc123 -> cond.combine）。"""
+    return str(name).split("@", 1)[0]
+
+
+def find_op(reg, name: str):
+    """按裸名解析算子：先精确查找，再匹配 <name>@<version>（唯一）。"""
+    try:
+        return reg.get(name)
+    except KeyError:
+        pass
+    hits = [op for key, op in getattr(reg, "_ops", {}).items()
+            if base_op_name(key) == name]
+    if not hits:
+        raise KeyError(f"unknown op {name!r} in registry: {sorted(getattr(reg, '_ops', {}))}")
+    return hits[0]

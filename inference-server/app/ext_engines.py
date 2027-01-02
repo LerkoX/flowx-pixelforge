@@ -35,6 +35,7 @@ _ENGINES = {}
 # （reserve → release → register 都在同一线程）。
 _RESERVE_LOCK = threading.RLock()
 _RESERVATIONS = {}          # name -> {"need_mb", "at", "expires"}
+_PROBE_CACHE = {}           # (name, updated_at, health_url) -> (ts, probed_dict)
 RESERVE_TTL = float(os.environ.get("EXT_ENGINE_RESERVE_TTL", "300"))
 RESERVE_MARGIN_MB = int(os.environ.get("EXT_ENGINE_RESERVE_MARGIN_MB", "512"))
 # 探活里代表"有任务在跑"的字段（tela / magi2 的 /health 都有）
@@ -170,19 +171,77 @@ def clear():
     with _LOCK:
         _ENGINES.clear()
         _RESERVATIONS.clear()
+        _PROBE_CACHE.clear()
 
 
-def total_vram_mb():
-    """当前声明的外部引擎显存合计（MB）。"""
+def _pid_alive(pid):
+    """本地进程是否存活（pid 未知 → 视为存活，不能据此剔除条目）。"""
+    try:
+        pid = int(pid)
+    except (TypeError, ValueError):
+        return True
+    if pid <= 0:
+        return True
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return True
+    # 僵尸进程也算死亡（Linux：/proc/<pid>/stat 第三字段为 Z）
+    try:
+        with open(f"/proc/{pid}/stat", "r", encoding="utf-8", errors="ignore") as f:
+            fields = f.read().split()
+        if len(fields) > 2 and fields[2] == "Z":
+            return False
+    except OSError:
+        pass
+    return True
+
+
+def total_vram_mb(live_only=False):
+    """当前声明的外部引擎显存合计（MB）。
+
+    live_only=True 时跳过本地 pid 已死亡的陈旧条目（sidecar 崩溃未注销时，
+    声明值不应继续扣减 _check_total_budget 的预算）。pid 未知的条目仍计入。
+    """
     with _LOCK:
-        return sum(int(v.get("vram_mb") or 0) for v in _ENGINES.values())
+        vals = list(_ENGINES.values())
+    total = 0
+    for v in vals:
+        if live_only and not _pid_alive(v.get("pid")):
+            continue
+        total += int(v.get("vram_mb") or 0)
+    return total
 
 
 def auto_release_names():
-    """可自动释放（auto_release + 有 release_url）的引擎名列表。"""
+    """可自动释放（auto_release + 有 release_url + 当前声明占用显存）的引擎名列表。
+
+    已被 /free 清零（vram_mb=0）的引擎不再纳入——否则每次模型加载余量不足
+    都会对它重复 POST /free。
+    """
     with _LOCK:
         return sorted(k for k, v in _ENGINES.items()
-                      if v.get("auto_release") and v.get("release_url"))
+                      if v.get("auto_release") and v.get("release_url")
+                      and int(v.get("vram_mb") or 0) > 0)
+
+
+def auto_release_candidates(skip_busy=True):
+    """供 ModelManager 自动腾显存用的候选名单（已排除忙碌/探活失败/无占用）。"""
+    allowed = set(auto_release_names())
+    out = []
+    for e in snapshot(probe=True):
+        if e.get("name") not in allowed:
+            continue
+        if e.get("alive") is False:
+            continue
+        if skip_busy and _is_busy(e):
+            continue
+        out.append(e["name"])
+    return out
 
 
 def _http_json(url, payload=None, timeout=10.0):
@@ -231,14 +290,33 @@ def _probe_one(entry):
     return out
 
 
-def snapshot(probe=True):
-    """登记簿快照；probe=True 时对带 health_url 的条目做实时探活（不持锁）。"""
+def snapshot(probe=True, max_age=0.0):
+    """登记簿快照；probe=True 时对带 health_url 的条目做实时探活（不持锁）。
+
+    max_age>0 时复用最近一次探活结果（按条目 updated_at/health_url 失效），
+    避免高频 /health 轮询在失效 sidecar 上每次阻塞 PROBE_TIMEOUT。
+    """
     with _LOCK:
         entries = [dict(v) for v in _ENGINES.values()]
     if not probe:
         return [{**e, "age_s": round(max(0.0, time.time() - float(e.get("updated_at") or 0)), 1)}
                 for e in entries]
-    return [_probe_one(e) for e in entries]
+    now = time.time()
+    out = []
+    for e in entries:
+        ck = (e.get("name"), e.get("updated_at"), e.get("health_url"))
+        if max_age > 0 and e.get("health_url"):
+            with _LOCK:
+                cached = _PROBE_CACHE.get(ck)
+            if cached is not None and now - cached[0] <= max_age:
+                out.append(dict(cached[1]))
+                continue
+        probed = _probe_one(e)
+        if e.get("health_url"):
+            with _LOCK:
+                _PROBE_CACHE[ck] = (now, probed)
+        out.append(dict(probed))
+    return out
 
 
 def release(name, timeout=None):
@@ -356,7 +434,9 @@ def reserve(name, need_mb, *, probe_free=None, evict_torch=None, exclude=(),
         return {"ok": False, "name": name, "error": f"need_mb must be an int, got {need_mb!r}"}
     margin = int(RESERVE_MARGIN_MB if margin_mb is None else margin_mb)
     ttl_s = float(RESERVE_TTL if ttl is None else ttl)
-    ex = {str(x) for x in (exclude or ())} | {name}
+    # ex：用户指定的永不释放名单（只作用于释放候选，不影响占用计算）。
+    ex = {str(x) for x in (exclude or ())}
+    skip_release = ex | {name}
 
     released, evicted, skipped_busy, failed = [], [], [], []
     with _RESERVE_LOCK:
@@ -383,7 +463,9 @@ def reserve(name, need_mb, *, probe_free=None, evict_torch=None, exclude=(),
             f = _free_mb()
             if f is None:
                 return None
-            return f - reserved_mb(exclude=ex) - margin
+            # 所有预占都计入（包含同名已有预占——否则并发/重复 reserve 会基于
+            # 漏算的可用量超卖）
+            return f - reserved_mb() - margin
 
         before = _available()
         avail = before
@@ -394,13 +476,16 @@ def reserve(name, need_mb, *, probe_free=None, evict_torch=None, exclude=(),
         if avail is None or avail < need:
             entries = snapshot(probe=True) if busy_check else items()
             cands = [e for e in entries
-                     if e.get("name") not in ex
+                     if e.get("name") not in skip_release
                      and e.get("auto_release") and e.get("release_url")
                      and int(e.get("vram_mb") or 0) > 0]
             cands.sort(key=lambda e: float(e.get("updated_at") or 0))  # LRU：最久未用先放
             for e in cands:
                 if avail is not None and avail >= need:
                     break
+                # 已崩溃的 sidecar（探活失败）不浪费 release 超时，直接跳过
+                if e.get("alive") is False:
+                    continue
                 if busy_check and _is_busy(e):
                     skipped_busy.append(e["name"])
                     continue

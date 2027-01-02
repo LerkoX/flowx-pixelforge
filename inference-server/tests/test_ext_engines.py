@@ -32,12 +32,14 @@ def check(label, cond):
 
 class Handler(BaseHTTPRequestHandler):
     calls = []
+    health_calls = 0
 
     def log_message(self, *a):
         pass
 
     def do_GET(self):
         if self.path == "/health":
+            Handler.health_calls += 1
             body = {"ok": True, "ready": True, "version": "0.5.21",
                     "gpu": "RTX 3080 Ti", "vram_free_mb": 4000,
                     "vram_total_mb": 12288}
@@ -115,6 +117,16 @@ def main():
     check("snapshot 不可用健康端点 alive=False", by["other"]["alive"] is False)
     snap_np = ext_engines.snapshot(probe=False)
     check("snapshot(probe=False) 不探活", "alive" not in snap_np[0])
+    # max_age 探活缓存：2s 内复用结果，不重复打 health 端点
+    Handler.health_calls = 0
+    ext_engines.snapshot(probe=True)
+    n1 = Handler.health_calls
+    ext_engines.snapshot(probe=True, max_age=5.0)
+    ext_engines.snapshot(probe=True, max_age=5.0)
+    check("snapshot max_age 复用探活缓存",
+          n1 >= 1 and Handler.health_calls == n1)
+    ext_engines.snapshot(probe=True)
+    check("snapshot max_age=0 强制重探", Handler.health_calls == n1 + 1)
 
     # 3. release(name)
     r = ext_engines.release("tela@8765")
@@ -122,6 +134,8 @@ def main():
     check("release 后 vram_mb 归零",
           ext_engines.get("tela@8765")["vram_mb"] == 0
           and ext_engines.total_vram_mb() == 100)
+    check("已释放引擎不再列入 auto_release_names",
+          ext_engines.auto_release_names() == [])
     check("release 记录 freed_at", "freed_at" in ext_engines.get("tela@8765"))
     check("重新登记抬升 vram 清 freed_at",
           "freed_at" not in ext_engines.register("tela@8765", vram_mb=5000))
@@ -140,6 +154,13 @@ def main():
     check("unregister 不存在返回空", ext_engines.unregister("nope") == [])
     ext_engines.clear()
     check("clear 全清", ext_engines.items() == [])
+
+    # 5b. total_vram_mb(live_only=True) 过滤已死 pid 的陈旧条目
+    ext_engines.register("dead@1", pid=99999999, vram_mb=700)
+    ext_engines.register("alive@1", pid=os.getpid(), vram_mb=300)
+    check("total_vram_mb 默认含陈旧条目", ext_engines.total_vram_mb() == 1000)
+    check("live_only 过滤死 pid", ext_engines.total_vram_mb(live_only=True) == 300)
+    ext_engines.clear()
 
     # 6. ObjectStore _adopt_video_file + _delete_source
     with tempfile.TemporaryDirectory() as d:

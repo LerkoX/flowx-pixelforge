@@ -57,13 +57,13 @@ def main():
 
     # --- as_cond_segments：裸张量 → 单段整图 ---
     segs = as_cond_segments(t1, "pos")
-    assert segs == [(t1, None, 1.0)], segs
-    print("ok: 裸张量 -> [(tensor, None, 1.0)]")
+    assert segs == [(t1, None, 1.0, 0.0, 1.0)], segs
+    print("ok: 裸张量 -> [(tensor, None, 1.0, 0.0, 1.0)]")
 
     # --- as_cond_segments：段列表原样校验通过（strength 转 float） ---
     area = (0, 0, 32, 32)
     segs = as_cond_segments([(t1, area, 1), (t2, None, 0.5)], "pos")
-    assert segs == [(t1, area, 1.0), (t2, None, 0.5)], segs
+    assert segs == [(t1, area, 1.0, 0.0, 1.0), (t2, None, 0.5, 0.0, 1.0)], segs
     print("ok: 段列表通过（strength 归一 float）")
 
     # --- as_cond_segments：非法输入 ---
@@ -71,7 +71,7 @@ def main():
                  ({"cross_attn": t1, "pooled": t2}, "pos"), "SD3")
     expect_raise("空段列表拒绝", as_cond_segments, ([], "pos"), "为空")
     expect_raise("段非三元组拒绝", as_cond_segments, ([(t1, None)], "pos"),
-                 "三元组")
+                 "元组")
     expect_raise("段张量缺失拒绝", as_cond_segments, ([("x", None, 1.0)], "pos"),
                  "张量缺失")
     expect_raise("非标量拒绝", as_cond_segments, (42, "neg"), "张量")

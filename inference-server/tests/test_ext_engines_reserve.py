@@ -201,6 +201,24 @@ def main():
         oks = [r["ok"] for r in results]
         check("9 并发只有一个成功（另一个看到预占）",
               sorted(oks) == [False, True], results)
+
+        # ---- 10. 同名已有预占也计入可用量（不能靠排除自己超卖）----
+        ext_engines.clear()
+        r1 = ext_engines.reserve("same@1", 5000, probe_free=mk_probe(8000))
+        r2 = ext_engines.reserve("same@1", 5000, probe_free=mk_probe(8000))
+        check("10 同名重复 reserve 看到自己的预占", r1["ok"] and not r2["ok"], (r1, r2))
+
+        # ---- 11. auto_release_candidates：只取有占用/非忙/存活的引擎 ----
+        ext_engines.clear()
+        Handler.busy = 0
+        setup_engine("idle@1", port, 6000)
+        setup_engine("freed@1", port, 0)
+        check("11 候选只含有占用的 auto 引擎",
+              ext_engines.auto_release_candidates() == ["idle@1"],
+              ext_engines.auto_release_candidates())
+        Handler.busy = 2
+        check("11 忙碌引擎不进候选", ext_engines.auto_release_candidates() == [])
+        Handler.busy = 0
     finally:
         srv.shutdown()
 

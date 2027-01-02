@@ -21,11 +21,12 @@ import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 from test_vram_governance import install_stubs  # noqa: E402  (torch stub 先行)
 
 torch, STATE = install_stubs()
+torch.__version__ = getattr(torch, "__version__", "2.5.0")
 
 import diffusers  # noqa: E402  (install_stubs 放的 stub)
 
@@ -283,7 +284,7 @@ def test_clip_vision_dtype_knob():
     old_dir = os.environ.get("CLIP_VISION_DIR")
     os.environ["CLIP_VISION_DIR"] = tmp
     try:
-        fn = reg.get("clip_vision.load").fn
+        fn = find_op(reg, "clip_vision.load").fn
         mod._VISION_CACHE.clear()
         r1 = fn("enc")                       # auto → fp16
         assert calls[-1] == ("enc", os.path.join(tmp, "enc"), torch.float16)
@@ -406,7 +407,7 @@ def test_flux_unet_load_dtype_knob():
     reg, mod = _load_flux_plugin(tmp)
     fake_main = _fake_app_main()
     try:
-        fn = reg.get("flux.unet_load").fn
+        fn = find_op(reg, "flux.unet_load").fn
         fn("f.gguf")                       # auto → 历史键名 + fp16
         assert "flux-unet:f.gguf" in fake_main.models._pipes, \
             list(fake_main.models._pipes)
@@ -474,7 +475,7 @@ def test_flux_dual_clip_and_vae_dtype_knob():
     reg, mod = _load_flux_plugin(tmp)
     fake_main = _fake_app_main()
     try:
-        cfn = reg.get("flux.dual_clip_load").fn
+        cfn = find_op(reg, "flux.dual_clip_load").fn
         cfn("t5.gguf")                     # auto → 历史键名 + bf16
         assert "flux-clip:t5=t5.gguf" in fake_main.models._pipes
         assert clip_dtypes[-1] == "bf16"
@@ -482,7 +483,7 @@ def test_flux_dual_clip_and_vae_dtype_knob():
         assert "flux-clip:t5=t5.gguf|dtype=fp16" in fake_main.models._pipes
         assert clip_dtypes[-1] == "fp16"
 
-        vfn = reg.get("flux.vae_load").fn
+        vfn = find_op(reg, "flux.vae_load").fn
         vfn("vae")                         # auto → fp16
         assert "flux-vae:vae" in fake_main.models._pipes
         assert vae_dtypes[-1][1] == torch.float16

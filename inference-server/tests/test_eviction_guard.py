@@ -88,9 +88,51 @@ def test_extra_pinned_failure_does_not_block():
     print("[ok] extra_pinned 异常静默降级")
 
 
+def test_external_release_runs_outside_lock():
+    """外部引擎释放是网络调用（最长 150s/引擎）→ 必须在释放 _lock 后执行，
+    且只释放非忙碌候选（skip_busy=True）。"""
+    mgr = ModelManager()
+    mgr._free_bytes = lambda: 0
+    seen = {}
+    orig_c = mm.ext_engines.auto_release_candidates
+    orig_r = mm.ext_engines.release_all
+    orig_n = mm.ext_engines.auto_release_names
+    old_budget = mm.VRAM_BUDGET
+
+    def cands(skip_busy=True):
+        seen["skip_busy"] = skip_busy
+        return ["e@1"]
+
+    def rel(names):
+        seen["names"] = names
+        got = mgr._lock.acquire(blocking=False)
+        seen["lock_free_during_release"] = got
+        if got:
+            mgr._lock.release()
+        return [{"name": n, "ok": True, "elapsed_s": 0.1, "response": {}}
+                for n in names]
+
+    mm.ext_engines.auto_release_candidates = cands
+    mm.ext_engines.release_all = rel
+    mm.ext_engines.auto_release_names = lambda: ["e@1"]
+    mm.VRAM_BUDGET = True
+    try:
+        with mgr._lock:
+            mgr._evict_if_needed(1024 * 1024)
+    finally:
+        mm.VRAM_BUDGET = old_budget
+        mm.ext_engines.auto_release_candidates = orig_c
+        mm.ext_engines.release_all = orig_r
+        mm.ext_engines.auto_release_names = orig_n
+    assert seen.get("skip_busy") is True and seen.get("names") == ["e@1"] and \
+        seen.get("lock_free_during_release") is True, seen
+    print("[ok] 外部引擎释放走锁外且跳过忙碌候选")
+
+
 if __name__ == "__main__":
     test_keys_of_matches_pipe_identity()
     test_eviction_skips_store_referenced_pipe()
     test_eviction_without_reference_still_lru()
     test_extra_pinned_failure_does_not_block()
+    test_external_release_runs_outside_lock()
     print("[PASS] test_eviction_guard")

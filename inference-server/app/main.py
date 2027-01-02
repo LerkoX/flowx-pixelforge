@@ -385,7 +385,7 @@ class EngineReserveReq(BaseModel):
     exclude: list = []
     evict_torch: bool = True       # 允许淘汰无租约 torch 模型
     busy_check: bool = True        # 跳过有任务在跑的 sidecar
-    margin_mb: int = None
+    margin_mb: int | None = None
 
 
 # ---------- 系统端点 ----------
@@ -464,7 +464,7 @@ def health(modules: int = 0):
                                   for k in models.resident()}
     # 外部引擎（tela / magi2 等 sidecar）资源账本：不入 torch 口径，单列透出。
     try:
-        info["external_engines"] = ext_engines.snapshot(probe=True)
+        info["external_engines"] = ext_engines.snapshot(probe=True, max_age=2.0)
         info["external_vram_mb"] = ext_engines.total_vram_mb()
         info["external_reservations"] = ext_engines.reservations()
     except Exception as e:  # noqa: BLE001 - 观测失败不拖垮 /health
@@ -478,7 +478,7 @@ def health(modules: int = 0):
 @app.get("/engines", dependencies=[Depends(auth)])
 def list_engines():
     """外部引擎登记簿 + 实时探活（tela / magi2 等 sidecar 的统一观测视图）。"""
-    return {"engines": ext_engines.snapshot(probe=True),
+    return {"engines": ext_engines.snapshot(probe=True, max_age=2.0),
             "total_vram_mb": ext_engines.total_vram_mb()}
 
 

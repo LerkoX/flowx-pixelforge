@@ -38,7 +38,7 @@ class ObjectStore:
         # （LeaseBook.is_active）；**未注入时本机制关闭**，保持既有语义（单测/脚本）。
         self.lease_alive = lease_alive
         self.orphan_ttl_seconds = orphan_ttl_seconds
-        # 磁盘缓存层（P0，默认关）：put 写穿 + get 回载，见 object_cache.py
+        # 磁盘缓存层（P0，默认开，OBJECT_DISK_CACHE=0 可关）：put 写穿 + get 回载，见 object_cache.py
         self.disk_cache = disk_cache
         # 墓碑记录：被淘汰对象的轻量档案（kind/producer/原因/时间），
         # 供 get 未命中时给出可读报错；bounded，200 条足够覆盖一次开机周期。

@@ -23,7 +23,7 @@ sys.modules.setdefault("diffusers", _fake_diffusers)
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/（_nodes 助手）
-from _nodes import require  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
+from _nodes import require, find_op, base_op_name  # noqa: E402  (节点仓定位：FLOWX_NODES_DIR 或 ../flowx-pixelforge-nodes)
 
 from PIL import Image
 
@@ -90,9 +90,9 @@ def main():
 
     reg = Registry()
     names = load_plugin(PLUGIN, reg)
-    assert sorted(names) == sorted(EXPECTED), f"registered: {names}"
+    assert sorted({base_op_name(n) for n in names}) == sorted(EXPECTED), f"registered: {names}"
     for name, (inputs, outputs) in EXPECTED.items():
-        op = reg.get(name)
+        op = find_op(reg, name)
         assert op.inputs == inputs, f"{name} inputs: {op.inputs}"
         assert op.outputs == outputs, f"{name} outputs: {op.outputs}"
     assert "FACE" in reg.__class__.__module__ or True

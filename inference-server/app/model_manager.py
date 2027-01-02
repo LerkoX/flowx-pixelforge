@@ -710,7 +710,9 @@ class ModelManager:
         others = sum(self._vram_size(k) for k in others_keys if k in self._pipes)
         # 外部引擎（tela 等 sidecar）占用的显存不在 torch 账本里，但物理上同卡：
         # 总量仲裁必须把它扣掉（声明值；/free 后会归零，插件下次渲染再抬升）。
-        ext_bytes = ext_engines.total_vram_mb() * 1024**2
+        # live_only：跳过本地 pid 已死亡的陈旧登记（sidecar 崩溃未注销时
+        # 声明值不应继续扣减预算，否则 strict 模式会永久误拒加载）
+        ext_bytes = ext_engines.total_vram_mb(live_only=True) * 1024**2
         budget = total - VRAM_RESERVE_MB * 1024**2 - ext_bytes
         if others + int(need) <= budget:
             return False
@@ -909,21 +911,26 @@ class ModelManager:
                 return
             self._evict_pass(need, free)  # 过期/卸载后新可汰条目补汰
 
-    def _release_external_engines(self):
+    def _release_external_engines(self, names=None):
         """腾显存前自动释放登记了 auto_release 的外部引擎（tela /free 等）。
 
         为什么需要（2026-12-31 tela 治理）：tela sidecar 常驻 6~8GB 显存但
         不在 torch 账本里，切 H3/Wan 前全靠流水线里人肉插 tela-free 节点；
         忘了就 OOM / 掉 host 兜底。这里在 free 不足时自动 POST release_url，
         释放失败只告警不中断（后续仍有淘汰/预算检查兜底）。
+
+        ⚠️ 只释放「有实际声明占用 + 探活正常 + 空闲」的引擎（与 reserve 同口径）：
+        忙碌的 sidecar 正在渲染时被 /free 会干扰任务，已降为 0 的不重复 POST。
+        调用方必须已释放 ModelManager._lock（网络调用最长 RELEASE_TIMEOUT）。
         """
-        names = ext_engines.auto_release_names()
+        if names is None:
+            names = ext_engines.auto_release_candidates(skip_busy=True)
         if not names:
             return False
         print(f"[model-manager] 外部引擎占用显存且余量不足 → 自动释放: "
               f"{names}", flush=True)
         try:
-            res = ext_engines.release_all()
+            res = ext_engines.release_all(names)
         except Exception as e:  # noqa: BLE001 - 释放失败不阻断加载
             print(f"[model-manager] 自动释放外部引擎异常（忽略）: {e}",
                   flush=True)
@@ -949,8 +956,17 @@ class ModelManager:
         if need and free is not None:
             need_total = need + VRAM_RESERVE_MB * 1024**2
             if free < need_total and ext_engines.auto_release_names():
-                self._release_external_engines()
-                free = self._free_bytes() if free is not None else None
+                # 调用纪律：生产路径在所有 load_* 的 with self._lock 内调用本函数；
+                # 候选探活（逐引擎 HTTP）+ 释放（最长 RELEASE_TIMEOUT/引擎）都是
+                # 网络调用，不能持锁等待（会堵死 /model/unload 与并发加载）——
+                # 沿用 _wait_for_leases 的锁外等待纪律，醒后重读余量。
+                self._lock.release()
+                try:
+                    released = self._release_external_engines()
+                finally:
+                    self._lock.acquire()
+                if released:
+                    free = self._free_bytes()
         if not self._pipes:
             return
         self._evict_pass(need, free)
